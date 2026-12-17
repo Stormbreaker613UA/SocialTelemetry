@@ -2,8 +2,11 @@ using SocialTelemetry.Application.Features.Analysis;
 using AnalysisContract = SocialTelemetry.Application.Features.Analysis.AnalyzeInteraction.AnalysisContract;
 using SocialTelemetry.Application.Contracts.AI;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using SocialTelemetry.Api.Features.Analysis.AnalyzeInteraction;
 using SocialTelemetry.Infrastructure.AI;
 using SocialTelemetry.Application.Contracts.AI.Models;
@@ -13,6 +16,116 @@ namespace SocialTelemetry.Tests.Infrastructure.AI;
 public sealed class ChatGptAnalysisTransportTests
 {
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public async Task Stream_budget_counts_decoded_text_and_metadata_but_excludes_split_line_endings(string newline)
+    {
+        const int budget = 1024;
+        const string delta = """data: {"type":"response.output_text.delta",""";
+        const string value = """data: "delta":"Привіт 🌍"}""";
+        const string completed = """data: {"type":"response.completed","response":{"status":"completed"}}""";
+        var comment = ":".PadRight(budget - delta.Length - value.Length - completed.Length, 'm');
+        var body = string.Join(newline, comment, delta, value, "", completed, "", "");
+        var result = await GenerateFromStreamAsync(new SingleByteStream(body), budget);
+        Assert.Equal("Привіт 🌍", result.Text);
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() =>
+            GenerateFromStreamAsync(new SingleByteStream(":" + body), budget));
+        Assert.Equal(AiFailure.MalformedResponse, error.Failure);
+    }
+
+    [Fact]
+    public async Task Unterminated_line_is_rejected_before_reading_past_the_first_excess_character()
+    {
+        const int budget = 1024;
+        var stream = new SingleByteStream("data: private".PadRight(budget + 1, 'x') + " unread");
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => GenerateFromStreamAsync(stream, budget));
+        Assert.Equal(AiFailure.MalformedResponse, error.Failure);
+        Assert.Equal(budget + 1, stream.BytesRead);
+        Assert.DoesNotContain("private", error.Message);
+    }
+
+    [Theory]
+    [InlineData(0, AiFailure.ModelUnavailable)]
+    [InlineData(1, AiFailure.UsageLimitReached)]
+    public async Task Error_body_uses_byte_limit_before_decoding_and_falls_back_to_http_status(int excess, AiFailure expected)
+    {
+        const int limit = 1024;
+        const string json = """{"error":{"code":"model_not_found","message":"private-🌍"}}""";
+        var body = json + new string(' ', limit - Encoding.UTF8.GetByteCount(json) + excess);
+        using var content = new ChunkedErrorContent(Encoding.UTF8.GetBytes(body));
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => GenerateAsync(content,
+            HttpStatusCode.TooManyRequests, new ChatGptOptions { HttpResponseBufferBytes = limit }, Cancellation));
+        Assert.Equal(expected, error.Failure);
+        Assert.Equal(excess == 0, content.FinishedWriting);
+        Assert.DoesNotContain("private", error.Message);
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_during_error_body_read_is_preserved()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+        using var content = new ChunkedErrorContent("private"u8.ToArray(), cancellation.Cancel);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => GenerateAsync(content,
+            HttpStatusCode.Unauthorized, new ChatGptOptions(), cancellation.Token));
+        Assert.False(content.FinishedWriting);
+    }
+
+    private sealed class ChunkedErrorContent(byte[] bytes, Action? betweenChunks = null) : HttpContent
+    {
+        public bool FinishedWriting { get; private set; }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken token)
+        {
+            await stream.WriteAsync(bytes.AsMemory(0, bytes.Length - 1), token);
+            betweenChunks?.Invoke();
+            token.ThrowIfCancellationRequested();
+            await stream.WriteAsync(bytes.AsMemory(bytes.Length - 1), token);
+            FinishedWriting = true;
+        }
+    }
+
+    private static Task<(string Text, string? ReturnedModel)> GenerateFromStreamAsync(Stream stream, int budget) =>
+        GenerateAsync(new StreamContent(stream), HttpStatusCode.OK, new ChatGptOptions { StreamResponseCharacters = budget }, Cancellation);
+
+    private static async Task<(string Text, string? ReturnedModel)> GenerateAsync(HttpContent content,
+        HttpStatusCode status, ChatGptOptions options, CancellationToken cancellationToken)
+    {
+        using var http = new HttpClient(new StreamHandler(content, status));
+        var client = new ChatGptHttpClient(http, TimeProvider.System, NullLogger<ChatGptHttpClient>.Instance,
+            Options.Create(options));
+        return await client.GenerateAsync("synthetic", "model", new AiTextRequest("Instructions", "Input"), cancellationToken);
+    }
+
+    private sealed class StreamHandler(HttpContent content, HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = content });
+    }
+
+    private sealed class SingleByteStream(string body) : MemoryStream(Encoding.UTF8.GetBytes(body))
+    {
+        public int BytesRead { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var count = await base.ReadAsync(buffer[..1], cancellationToken);
+            BytesRead += count;
+            return count;
+        }
+    }
 
     [Theory]
     [InlineData(null)]

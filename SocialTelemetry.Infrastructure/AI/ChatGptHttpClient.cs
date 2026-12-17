@@ -2,6 +2,7 @@ using SocialTelemetry.Application.Contracts.AI;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -165,6 +166,15 @@ public sealed class ChatGptHttpClient(HttpClient httpClient, TimeProvider timePr
                 (int)response.StatusCode, string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase));
             if (!response.IsSuccessStatusCode)
             {
+                // ResponseHeadersRead bypasses HttpClient's normal response buffer limit.
+                try
+                {
+                    await response.Content.LoadIntoBufferAsync(options.Value.HttpResponseBufferBytes, timeout.Token);
+                }
+                catch (HttpRequestException exception) when (exception.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
+                {
+                    ThrowProviderError(response.StatusCode, null);
+                }
                 var error = await ReadJsonAsync(response, timeout.Token);
                 ThrowProviderError(response.StatusCode, ErrorCode(error));
             }
@@ -176,11 +186,8 @@ public sealed class ChatGptHttpClient(HttpClient httpClient, TimeProvider timePr
             using var reader = new StreamReader(stream);
             var eventData = new StringBuilder();
             var output = new StringBuilder();
-            var receivedCharacters = 0;
-            while (await reader.ReadLineAsync(timeout.Token) is { } line)
+            await foreach (var line in ReadStreamLinesAsync(reader, options.Value.StreamResponseCharacters, timeout.Token))
             {
-                receivedCharacters += line.Length;
-                if (receivedCharacters > options.Value.StreamResponseCharacters) throw new AiProviderException(AiFailure.MalformedResponse);
                 if (line.Length == 0)
                 {
                     var completion = ProcessEvent(eventData, output);
@@ -202,6 +209,36 @@ public sealed class ChatGptHttpClient(HttpClient httpClient, TimeProvider timePr
         catch (Exception exception) when (exception is IOException or HttpRequestException)
         {
             throw new AiProviderException(AiFailure.IncompleteResponse);
+        }
+    }
+
+    private static async IAsyncEnumerable<string> ReadStreamLinesAsync(StreamReader reader, int remainingCharacters,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var buffer = new char[1024];
+        var line = new StringBuilder();
+        var afterCarriageReturn = false;
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
+        {
+            for (var index = 0; index < count; index++)
+            {
+                var character = buffer[index];
+                var completesCrLf = afterCarriageReturn && character == '\n';
+                afterCarriageReturn = character == '\r';
+                if (completesCrLf) continue;
+                if (character is '\r' or '\n')
+                {
+                    yield return line.ToString();
+                    line.Clear();
+                    continue;
+                }
+
+                // Charge decoded UTF-16 units across the whole stream, even before a line ends.
+                if (remainingCharacters == 0) throw new AiProviderException(AiFailure.MalformedResponse);
+                remainingCharacters--;
+                line.Append(character);
+            }
         }
     }
 
