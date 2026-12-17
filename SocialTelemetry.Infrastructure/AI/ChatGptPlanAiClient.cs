@@ -22,7 +22,7 @@ public sealed class ChatGptPlanAiClient(ChatGptConnection connection, ChatGptHtt
         var selectionLifetime = selection.Lifetime;
         if (selection.Provider != ProviderId || (request.SelectedModel is not null && request.SelectedModel.Binding != binding))
             throw new AiProviderException(AiFailure.ExecutionInvalidated);
-        var session = await connection.GetOwnedInferenceSessionAsync(binding.UserProfileId, binding.ConnectionId, selection.Model, cancellationToken);
+        var session = await connection.GetOwnedInferenceSessionAsync(binding.UserProfileId, RequireConnection(binding), selection.Model, cancellationToken);
         if (request.SelectedModel is { } selected &&
             (selected.ProviderId != ProviderId || selected.ModelId != session.Model))
             throw new AiProviderException(AiFailure.ExecutionInvalidated);
@@ -59,7 +59,7 @@ public sealed class ChatGptPlanAiClient(ChatGptConnection connection, ChatGptHtt
             throw new AiProviderException(AiFailure.ExecutionInvalidated);
         var binding = result.Binding ?? throw new AiProviderException(AiFailure.ExecutionInvalidated);
         await profileAccess.ValidateAsync(binding, cancellationToken);
-        await connection.ValidateOwnedSessionAsync(binding.UserProfileId, binding.ConnectionId, result.ExecutionId, cancellationToken);
+        await connection.ValidateOwnedSessionAsync(binding.UserProfileId, RequireConnection(binding), result.ExecutionId, cancellationToken);
         if (result.LifetimeCancellationToken.IsCancellationRequested)
             throw new AiProviderException(AiFailure.ExecutionInvalidated);
     }
@@ -68,6 +68,8 @@ public sealed class ChatGptPlanAiClient(ChatGptConnection connection, ChatGptHtt
     {
         var binding = result.Binding ?? throw new AiProviderException(AiFailure.ExecutionInvalidated);
         await profileAccess.ProtectAsync(binding, cancellationToken);
-        return await connection.AcquireOwnedLeaseAsync(binding.UserProfileId, binding.ConnectionId, result.ExecutionId, result.LifetimeCancellationToken, cancellationToken);
+        return await connection.AcquireOwnedLeaseAsync(binding.UserProfileId, RequireConnection(binding), result.ExecutionId, result.LifetimeCancellationToken, cancellationToken);
     }
+    private static Guid RequireConnection(AiExecutionBinding binding) =>
+        binding.ConnectionId ?? throw new AiProviderException(AiFailure.ExecutionInvalidated);
 }

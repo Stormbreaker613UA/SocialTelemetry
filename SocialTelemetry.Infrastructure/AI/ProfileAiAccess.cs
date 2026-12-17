@@ -27,9 +27,14 @@ public sealed class ProfileAiAccess(AppDbContext database, LocalProfileOperation
     {
         var captured = await CaptureSelectionAsync(null, cancellationToken);
         var selection = captured.Selection;
-        if (selection is not { Enabled: true, ConnectionId: { } connectionId }) throw new AiProviderException(AiFailure.NotConnected);
+        if (selection is not { Enabled: true }) throw new AiProviderException(AiFailure.NotConnected);
+        if (selection.ProviderId == ProviderId && selection.ConnectionId is null ||
+            selection.ProviderId == LocalAiConfiguration.ProviderId && selection.ConnectionId is not null ||
+            selection.ProviderId != ProviderId && selection.ProviderId != LocalAiConfiguration.ProviderId)
+            throw new AiProviderException(AiFailure.NotConnected);
         if (selection.ModelId is null) throw new AiProviderException(AiFailure.ModelNotSelected);
-        return (new AiExecutionBinding(selection.UserProfileId, connectionId, selection.Generation), selection.ProviderId,
+        return (new AiExecutionBinding(selection.UserProfileId, selection.ConnectionId, selection.Generation)
+            { ProviderId = selection.ProviderId, ModelId = selection.ModelId }, selection.ProviderId,
             selection.ModelId, captured.Lifetime);
     }
 
@@ -63,7 +68,8 @@ public sealed class ProfileAiAccess(AppDbContext database, LocalProfileOperation
     {
         if (binding.UserProfileId != operation.RequireOwner()) throw new AiProviderException(AiFailure.ExecutionInvalidated);
         var selection = await ReadAsync(cancellationToken);
-        if (selection is not { Enabled: true } || selection.ConnectionId != binding.ConnectionId || selection.Generation != binding.SelectionGeneration)
+        if (selection is not { Enabled: true } || selection.ConnectionId != binding.ConnectionId || selection.Generation != binding.SelectionGeneration ||
+            selection.ProviderId != binding.ProviderId || selection.ModelId != binding.ModelId)
             throw new AiProviderException(AiFailure.ExecutionInvalidated);
     }
 
@@ -76,7 +82,9 @@ public sealed class ProfileAiAccess(AppDbContext database, LocalProfileOperation
     public async Task<ChatGptConnectionStatus> StatusAsync(CancellationToken cancellationToken)
     {
         var selection = await ReadAsync(cancellationToken);
-        var status = await connection.GetOwnedStatusAsync(operation.RequireOwner(), selection?.ConnectionId, cancellationToken);
+        var selectedChatGpt = selection?.ProviderId == ProviderId;
+        var status = await connection.GetOwnedStatusAsync(operation.RequireOwner(), selectedChatGpt ? selection?.ConnectionId : null, cancellationToken);
+        if (!selectedChatGpt) return status with { Connected = false, InferencePermissionAvailable = false, SelectedModel = null };
         return status with { SelectedModel = selection?.ModelId, Connected = selection?.Enabled == true && status.Connected,
             InferencePermissionAvailable = selection?.Enabled == true && status.InferencePermissionAvailable };
     }
@@ -115,7 +123,7 @@ public sealed class ProfileAiAccess(AppDbContext database, LocalProfileOperation
     public async Task<ChatGptModelCatalog> ModelsAsync(CancellationToken cancellationToken)
     {
         var selection = await ReadAsync(cancellationToken);
-        if (selection is not { Enabled: true, ConnectionId: { } id }) throw new AiProviderException(AiFailure.NotConnected);
+        if (selection is not { Enabled: true, ProviderId: ProviderId, ConnectionId: { } id }) throw new AiProviderException(AiFailure.NotConnected);
         return await connection.GetOwnedModelsAsync(operation.RequireOwner(), id, selection.ModelId, cancellationToken);
     }
 
@@ -123,7 +131,7 @@ public sealed class ProfileAiAccess(AppDbContext database, LocalProfileOperation
     {
         SocialTelemetry.Application.Features.AiConnection.SelectModel.Scenario.ValidateInput(model);
         var before = await ReadAsync(cancellationToken);
-        if (before is not { Enabled: true, ConnectionId: { } id }) throw new AiProviderException(AiFailure.NotConnected);
+        if (before is not { Enabled: true, ProviderId: ProviderId, ConnectionId: { } id }) throw new AiProviderException(AiFailure.NotConnected);
         var catalog = await connection.GetOwnedModelsAsync(operation.RequireOwner(), id, before.ModelId, cancellationToken);
         if (!SocialTelemetry.Application.Features.AiConnection.SelectModel.Scenario.ShouldChange(
                 model, before.ModelId, catalog.Models.Select(candidate => candidate.Id))) return;
@@ -215,11 +223,25 @@ public sealed class ProfileAiAccess(AppDbContext database, LocalProfileOperation
     public async Task<ChatGptDisconnectResult> DisconnectAsync(CancellationToken cancellationToken)
     {
         var before = await ReadAsync(cancellationToken);
+        if (before is not null && before.ProviderId != ProviderId)
+            throw new AiProviderException(AiFailure.NotConnected);
         await ChangeAsync(before?.Generation ?? Guid.Empty, selection => selection.Enabled = false, cancellationToken);
         // SQL disable/revocation generation is durable before file/network work. File failure
         // cannot re-enable inference, including after a host restart.
         return await connection.DisconnectOwnedAsync(operation.RequireOwner(), before?.ConnectionId, cancellationToken);
     }
+
+    internal Task<ProfileAiSelection> SelectAsync(Guid expectedGeneration, string provider, Guid? connectionId,
+        string model, CancellationToken cancellationToken) => ChangeAsync(expectedGeneration, selection =>
+        {
+            selection.ProviderId = provider;
+            selection.ConnectionId = connectionId;
+            selection.ModelId = model;
+            selection.Enabled = true;
+        }, cancellationToken);
+
+    internal Task<ProfileAiSelection> DisableAsync(Guid expectedGeneration, CancellationToken cancellationToken) =>
+        ChangeAsync(expectedGeneration, selection => selection.Enabled = false, cancellationToken);
 
     private Task<ProfileAiSelection> ChangeAsync(Guid expectedGeneration, Action<ProfileAiSelection> change, CancellationToken cancellationToken) =>
         ChangeCoreAsync(expectedGeneration, selection => { change(selection); return Task.CompletedTask; }, cancellationToken);

@@ -30,7 +30,8 @@ public enum AiFailure
     CapabilityMissing,
     InvalidStructuredResponse,
     StaleContext,
-    ExecutionInvalidated
+    ExecutionInvalidated,
+    ProviderRateLimited
 }
 
 public sealed class AiProviderException(AiFailure failure) : Exception(failure.ToString())

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using SocialTelemetry.Api.Common.Profiles;
 using SocialTelemetry.Application.Contracts.Profiles;
 using SocialTelemetry.Application.Contracts.AI;
@@ -59,6 +60,7 @@ internal sealed class ChatGptTestApp : IDisposable
             builder.UseSetting("AttachmentStorage:LocalDirectory", Path.Combine(DataDirectory, "attachments"));
             builder.ConfigureServices(services =>
             {
+                services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(DataDirectory, "framework-keys")));
                 var reconciliation = services.Single(service => service.ServiceType == typeof(IHostedService) &&
                     service.ImplementationType == typeof(AttachmentReconciliationService));
                 services.Remove(reconciliation);

@@ -19,10 +19,16 @@ public static class SocialTelemetryTelemetry
     {
         var operation = new Operation("ai.execute", provider);
         operation.Activity?.SetTag("ai.provider", provider);
-        operation.Activity?.SetTag("ai.requested_model", model);
+        if (IsSafeModelLabel(model)) operation.Activity?.SetTag("ai.requested_model", model);
         operation.Activity?.SetTag("ai.input.kind", vision ? "text_image" : "text");
         return operation;
     }
+
+    // Some local catalogs use machine paths as IDs. Preserve exact payload/provenance IDs,
+    // but do not export potentially private paths as trace labels.
+    private static bool IsSafeModelLabel(string model) => model.Length <= 200 &&
+        !model.Contains('/') && !model.Contains('\\') && !model.Contains(':') &&
+        model.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
 
     public static void RecordReconciliation(string area, string action) =>
         ReconciliationActions.Add(1, new("storage.area", area), new("action", action));
@@ -46,7 +52,7 @@ public static class SocialTelemetryTelemetry
         {
             provider = providerId;
             Activity?.SetTag("ai.provider", providerId);
-            Activity?.SetTag("ai.model", model);
+            if (IsSafeModelLabel(model)) Activity?.SetTag("ai.model", model);
         }
 
         public void Complete() => outcome = "success";

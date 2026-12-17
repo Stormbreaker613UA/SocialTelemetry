@@ -20,4 +20,9 @@ public sealed record AiSelectedModel(string ProviderId, string ModelId, AiModelC
     public bool Supports(AiCapability capability) => CapabilitySupport.Supports(capability);
 }
 
-public sealed record AiExecutionBinding(Guid UserProfileId, Guid ConnectionId, Guid SelectionGeneration);
+public sealed record AiExecutionBinding(Guid UserProfileId, Guid? ConnectionId, Guid SelectionGeneration)
+{
+    public string ProviderId { get; init; } = string.Empty;
+    public string? ModelId { get; init; }
+    public string? ConfigurationRevision { get; init; }
+}

@@ -72,6 +72,12 @@ public static class InfrastructureRegistration
             services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.AiContextBuilder>(),
             services.GetRequiredService<IAiClient>(), services.GetRequiredService<IOptions<AnalysisOptions>>().Value,
             services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped<SocialTelemetry.Application.Features.AiSelection.IProfileAiSelection, ProfileAiSelectionManagement>();
+        services.AddScoped<SocialTelemetry.Application.Features.AiSelection.Providers.Scenario>();
+        services.AddScoped<SocialTelemetry.Application.Features.AiSelection.Status.Scenario>();
+        services.AddScoped<SocialTelemetry.Application.Features.AiSelection.Models.Scenario>();
+        services.AddScoped<SocialTelemetry.Application.Features.AiSelection.Select.Scenario>();
+        services.AddScoped<SocialTelemetry.Application.Features.AiSelection.Disable.Scenario>();
         services.AddScoped<ProfileAiAccess>();
         services.AddSingleton<ProfileAiLifetimes>();
 
@@ -139,7 +145,18 @@ public static class InfrastructureRegistration
             })
             .RemoveAllLoggers();
         services.AddSingleton<ChatGptCapabilityResolver>();
-        services.AddScoped<IAiClient, ChatGptPlanAiClient>();
+        services.AddOptions<LocalAiOptions>().Configure<IConfiguration>(LocalAiOptions.Bind)
+            .ValidateDataAnnotations().Validate(options => options.IsValid(), "Local AI configuration is invalid.").ValidateOnStart();
+        services.AddSingleton<LocalAiConfiguration>();
+        services.AddHttpClient<LocalAiHttpClient>(client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(services => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false, UseCookies = false, UseProxy = false,
+                PooledConnectionLifetime = services.GetRequiredService<IOptions<LocalAiOptions>>().Value.PooledConnectionLifetime
+            }).RemoveAllLoggers();
+        services.AddScoped<ChatGptPlanAiClient>();
+        services.AddScoped<LocalAiClient>();
+        services.AddScoped<IAiClient, SelectedAiClient>();
         services.AddKeyedSingleton<IFileStorage>("attachments", (services, _) =>
         {
             var paths = services.GetRequiredService<ApplicationPaths>();

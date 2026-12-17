@@ -27,7 +27,7 @@ public sealed class ChatGptExecutionLeaseTests
         // Isolate the protected-file lease boundary: the runtime adapter additionally requires
         // its own SQL transaction, which would serialize SQLite before reaching this file lock.
         Task<IAiExecutionLease> AcquireAsync(ChatGptConnection target, CancellationToken token) =>
-            target.AcquireOwnedLeaseAsync(binding.UserProfileId, binding.ConnectionId, completed.ExecutionId,
+            target.AcquireOwnedLeaseAsync(binding.UserProfileId, Assert.IsType<Guid>(binding.ConnectionId), completed.ExecutionId,
                 completed.LifetimeCancellationToken, token);
         using (var lease = await AcquireAsync(connection, deadline.Token))
         {

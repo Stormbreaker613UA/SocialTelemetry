@@ -39,6 +39,8 @@ public sealed class ApplicationArchitectureTests
             typeof(SocialTelemetry.Application.Features.People.SetFavorite.Result),
             typeof(IAiClient), typeof(IAiExecutionLease), typeof(AiSelectedModel), typeof(AiExecutionBinding),
             typeof(AiModelCapabilities), typeof(AiCapabilitySupport),
+            typeof(SocialTelemetry.Application.Features.AiSelection.IProfileAiSelection),
+            typeof(SocialTelemetry.Application.Features.AiSelection.SelectionInput),
             typeof(AiTextRequest), typeof(AiTextResponse), typeof(InteractionAnalysisContext),
             typeof(InteractionAnalysisResult), typeof(SuggestedProfileUpdate), typeof(ISpeechToTextClient),
             typeof(SpeechToTextResult), typeof(IAttachmentStorage), typeof(IFileStorage),

@@ -36,7 +36,7 @@ public static class FailurePresentation
             AiFailure.ModelUnavailable or AiFailure.ConnectionBusy or AiFailure.EvidenceNotReady or
             AiFailure.TranscriptNotReady or AiFailure.StaleTranscript or AiFailure.CapabilityMissing or
             AiFailure.StaleContext or AiFailure.ExecutionInvalidated => 409,
-        AiFailure.UsageLimitReached => 429,
+        AiFailure.UsageLimitReached or AiFailure.ProviderRateLimited => 429,
         AiFailure.ProviderUnavailable or AiFailure.RefreshFailed => 503,
         AiFailure.StorageUnavailable or AiFailure.BrowserUnavailable or AiFailure.InvalidClient => 500,
         _ => 502
@@ -56,6 +56,7 @@ public static class FailurePresentation
         AiFailure.ModelNotSelected => "Select an available AI model first.",
         AiFailure.ModelUnavailable => "The selected model is unavailable. Refresh the model list and select a model.",
         AiFailure.ProviderUnavailable => "The AI provider is temporarily unavailable. Retry later.",
+        AiFailure.ProviderRateLimited => "The AI provider is temporarily limiting requests. Retry later.",
         AiFailure.ProviderRejected => "The AI provider rejected this operation. Check access and supported capabilities.",
         AiFailure.MalformedResponse => "The AI provider returned an invalid response. No result was accepted.",
         AiFailure.IncompleteResponse => "The AI provider did not complete the response. No partial result was accepted.",

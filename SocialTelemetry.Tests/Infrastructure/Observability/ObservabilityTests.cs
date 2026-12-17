@@ -5,6 +5,7 @@ using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -20,9 +21,19 @@ using SocialTelemetry.Infrastructure.Identity;
 namespace SocialTelemetry.Tests.Infrastructure.Observability;
 
 [Collection("Observability")]
-public sealed class ObservabilityTests
+public sealed class ObservabilityTests : IDisposable
 {
     private const string PrivateMarker = "PRIVATE_PROFILE_EVIDENCE_PROMPT_TOKEN_DATABASE_DETAIL";
+    private readonly string root = Path.Combine(Path.GetTempPath(), "SocialTelemetry.Tests", "Observability", Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (!Directory.Exists(root)) return;
+        var parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "SocialTelemetry.Tests")) + Path.DirectorySeparatorChar;
+        if (!Path.GetFullPath(root).StartsWith(parent, StringComparison.Ordinal) ||
+            File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException("Unexpected test root.");
+        Directory.Delete(root, recursive: true);
+    }
 
     [Theory]
     [InlineData(false, null, true)]
@@ -180,12 +191,17 @@ public sealed class ObservabilityTests
         .AddSource(SocialTelemetryTelemetry.Name, "Npgsql").AddProcessor(new PrivacyTraceProcessor())
         .AddProcessor(new SimpleActivityExportProcessor(traces)).Build();
 
-    private static WebApplicationFactory<Program> CreateApp(Dictionary<string, string?> overrides, Action<IServiceCollection>? configure = null) =>
+    private WebApplicationFactory<Program> CreateApp(Dictionary<string, string?> overrides, Action<IServiceCollection>? configure = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
+            builder.UseSetting("ApplicationData:RootDirectory", root);
+            builder.UseSetting("LocalAccess:DataDirectory", Path.Combine(root, "local-access"));
+            builder.UseSetting("ChatGpt:DataDirectory", Path.Combine(root, "provider-credentials"));
+            builder.UseSetting("AttachmentStorage:LocalDirectory", Path.Combine(root, "attachments"));
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(overrides));
             builder.ConfigureServices(services =>
             {
+                services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(root, "framework-keys")));
                 foreach (var service in services.Where(service => service.ServiceType == typeof(IHostedService) &&
                     (service.ImplementationType == typeof(AttachmentReconciliationService) || service.ImplementationType == typeof(ProfileAvatarReconciliationService) ||
                      service.ImplementationType == typeof(MediaDirectoryBinding) ||

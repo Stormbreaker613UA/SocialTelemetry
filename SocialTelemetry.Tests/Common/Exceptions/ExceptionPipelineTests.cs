@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Hosting;
@@ -18,8 +19,10 @@ using SocialTelemetry.Infrastructure.Identity;
 
 namespace SocialTelemetry.Tests.Common.Exceptions;
 
-public sealed class ExceptionPipelineTests
+public sealed class ExceptionPipelineTests : IDisposable
 {
+    private readonly string root = Path.Combine(Path.GetTempPath(), "SocialTelemetry.Tests", "ExceptionPipeline", Guid.NewGuid().ToString("N"));
+
     [Theory]
     [InlineData("not-found", "application/problem+json", HttpStatusCode.NotFound)]
     [InlineData("conflict", "application/problem+json", HttpStatusCode.Conflict)]
@@ -35,8 +38,13 @@ public sealed class ExceptionPipelineTests
         {
             builder.UseEnvironment(accept == "image/png" ? "Production" : "Development");
             builder.UseSetting("ConnectionStrings:Default", "Host=localhost;Database=unused");
+            builder.UseSetting("ApplicationData:RootDirectory", root);
+            builder.UseSetting("LocalAccess:DataDirectory", Path.Combine(root, "local-access"));
+            builder.UseSetting("ChatGpt:DataDirectory", Path.Combine(root, "provider-credentials"));
+            builder.UseSetting("AttachmentStorage:LocalDirectory", Path.Combine(root, "attachments"));
             builder.ConfigureServices(services =>
             {
+                services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(root, "framework-keys")));
                 // This pipeline-only host deliberately has no database.
                 var reconciliation = services.Single(service => service.ServiceType == typeof(IHostedService) &&
                     service.ImplementationType == typeof(AttachmentReconciliationService));
@@ -75,6 +83,15 @@ public sealed class ExceptionPipelineTests
         {
             Assert.Contains(sink.Events, logEvent => logEvent.Properties.ContainsKey("ExceptionType"));
         }
+    }
+
+    public void Dispose()
+    {
+        if (!Directory.Exists(root)) return;
+        var parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "SocialTelemetry.Tests")) + Path.DirectorySeparatorChar;
+        if (!Path.GetFullPath(root).StartsWith(parent, StringComparison.Ordinal) ||
+            File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException("Unexpected test root.");
+        Directory.Delete(root, recursive: true);
     }
 
     private sealed class CapturedEvents : ILogEventSink
