@@ -32,7 +32,8 @@ public sealed class InteractionPersistence(AppDbContext database, IAttachmentSto
                 interaction.Description, interaction.UserThoughts, interaction.OccurredAt, interaction.CreatedAt,
                 interaction.Participants.Where(participant => participant.Person.UserProfileId == ownerId)
                     .OrderBy(participant => participant.Person.DisplayName)
-                    .Select(participant => new ParticipantDetails(participant.PersonId, participant.Person.DisplayName)).ToList()))
+                    .Select(participant => new ParticipantDetails(participant.PersonId, participant.Person.DisplayName)).ToList(),
+                interaction.OutcomeSummary, interaction.OutcomeConclusions, interaction.OutcomeSavedAt, interaction.OutcomeVersion))
             .SingleOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<InteractionSummary>> ReadForPersonAsync(Guid ownerId, Guid personId, CancellationToken cancellationToken) =>
@@ -40,7 +41,7 @@ public sealed class InteractionPersistence(AppDbContext database, IAttachmentSto
                 interaction.Participants.Any(participant => participant.PersonId == personId))
             .OrderByDescending(interaction => interaction.OccurredAt)
             .Select(interaction => new InteractionSummary(interaction.Id, interaction.Title, interaction.Description,
-                interaction.UserThoughts, interaction.OccurredAt, interaction.CreatedAt)).ToListAsync(cancellationToken);
+                interaction.UserThoughts, interaction.OccurredAt, interaction.CreatedAt, interaction.OutcomeSummary)).ToListAsync(cancellationToken);
 
     public async Task AddInteractionAsync(Interaction interaction, CancellationToken cancellationToken)
     {

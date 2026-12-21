@@ -15,7 +15,7 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.12");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityUserClaim<System.Guid>", b =>
                 {
@@ -350,18 +350,45 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
                     b.Property<long>("CreatedAt")
                         .HasColumnType("INTEGER");
 
-                    b.Property<Guid>("InteractionAnalysisId")
+                    b.Property<Guid?>("InteractionAnalysisId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("InteractionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastFailureCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Model")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Provider")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Role")
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SelectedAttachmentIdsJson")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("InteractionAnalysisId");
 
-                    b.ToTable("AnalysisConversationMessages");
+                    b.HasIndex("ReplyToMessageId")
+                        .IsUnique();
+
+                    b.HasIndex("InteractionId", "CreatedAt", "Id");
+
+                    b.ToTable("AnalysisConversationMessages", t =>
+                        {
+                            t.HasCheckConstraint("CK_AnalysisConversationMessages_LastFailureCode_Length", "length(\"LastFailureCode\") <= 64");
+                        });
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.AttachmentTranscript", b =>
@@ -450,6 +477,18 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
 
                     b.Property<long>("OccurredAt")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("OutcomeConclusions")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("OutcomeSavedAt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("OutcomeSummary")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("OutcomeVersion")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Title")
                         .IsRequired()
@@ -1281,8 +1320,20 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
                     b.HasOne("SocialTelemetry.Domain.Interactions.InteractionAnalysis", "InteractionAnalysis")
                         .WithMany("ConversationMessages")
                         .HasForeignKey("InteractionAnalysisId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Interaction", "Interaction")
+                        .WithMany()
+                        .HasForeignKey("InteractionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", null)
+                        .WithOne()
+                        .HasForeignKey("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", "ReplyToMessageId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.Navigation("Interaction");
 
                     b.Navigation("InteractionAnalysis");
                 });

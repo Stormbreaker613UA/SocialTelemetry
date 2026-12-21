@@ -59,7 +59,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Deleting_interaction_or_analysis_removes_its_messages_and_suggestions(bool deleteInteraction)
+    public async Task Deleting_analysis_clears_origin_but_only_deleting_interaction_removes_chat(bool deleteInteraction)
     {
         var (interactionId, personId, _) = await CreateInteractionAsync();
         var (otherInteractionId, otherPersonId, _) = await CreateInteractionAsync();
@@ -88,7 +88,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
         }
         else
         {
-            // Analysis endpoints do not exist yet; exercise the database cascade directly.
+            // Exercise the database FK action without loading the messages.
             await using var scope = fixture.CreateAsyncScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await dbContext.InteractionAnalyses.Where(analysis => analysis.Id == firstAnalysis.Id).ExecuteDeleteAsync(TestContext.Current.CancellationToken);
@@ -99,8 +99,16 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
         var verificationContext = verificationScope.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.False(await verificationContext.InteractionAnalyses.AsNoTracking()
             .AnyAsync(analysis => removedAnalysisIds.Contains(analysis.Id), TestContext.Current.CancellationToken));
-        Assert.False(await verificationContext.AnalysisConversationMessages.AsNoTracking()
-            .AnyAsync(message => removedAnalysisIds.Contains(message.InteractionAnalysisId), TestContext.Current.CancellationToken));
+        var messages = await verificationContext.AnalysisConversationMessages.AsNoTracking()
+            .Where(message => message.InteractionId == interactionId).ToListAsync(TestContext.Current.CancellationToken);
+        if (deleteInteraction) Assert.Empty(messages);
+        else
+        {
+            Assert.Equal(2, messages.Count);
+            var retained = messages.Single(row => row.Id == firstAnalysis.ConversationMessages.Single().Id);
+            Assert.Null(retained.InteractionAnalysisId);
+            Assert.Equal("Test follow-up", retained.Content);
+        }
         Assert.False(await verificationContext.SuggestedProfileUpdates.AsNoTracking()
             .AnyAsync(suggestion => removedAnalysisIds.Contains(suggestion.InteractionAnalysisId), TestContext.Current.CancellationToken));
         Assert.True(await verificationContext.InteractionAnalyses.AsNoTracking().AnyAsync(analysis => analysis.Id == otherAnalysis.Id, TestContext.Current.CancellationToken));
@@ -232,6 +240,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
         CreatedAt = DateTimeOffset.UtcNow,
         ConversationMessages = [new AnalysisConversationMessage
         {
+            InteractionId = interactionId,
             Id = Guid.NewGuid(),
             Role = "user",
             Content = "Test follow-up",

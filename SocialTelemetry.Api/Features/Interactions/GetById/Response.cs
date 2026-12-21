@@ -8,6 +8,10 @@ public sealed record Response(
     string? UserThoughts,
     DateTimeOffset OccurredAt,
     DateTimeOffset CreatedAt,
-    IReadOnlyList<ParticipantResponse> Participants);
+    IReadOnlyList<ParticipantResponse> Participants,
+    string? OutcomeSummary,
+    string? OutcomeConclusions,
+    DateTimeOffset? OutcomeSavedAt,
+    Guid? OutcomeVersion);
 
 public sealed record ParticipantResponse(Guid Id, string DisplayName);

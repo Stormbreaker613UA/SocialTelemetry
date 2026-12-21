@@ -28,6 +28,8 @@ public sealed class LocalProfileAccess(LocalProfileSelectionService selector, Lo
                 .AnyAsync(person => person.Id == id && person.UserProfileId == owner, cancellationToken),
             OwnershipRoot.Interaction => database.Interactions.AsNoTracking()
                 .AnyAsync(interaction => interaction.Id == id && interaction.UserProfileId == owner, cancellationToken),
+            OwnershipRoot.Analysis => database.InteractionAnalyses.AsNoTracking()
+                .AnyAsync(analysis => analysis.Id == id && analysis.Interaction.UserProfileId == owner, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(root))
         };
 }

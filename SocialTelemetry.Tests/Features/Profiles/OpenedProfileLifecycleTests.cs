@@ -161,7 +161,7 @@ public abstract class OpenedProfileLifecycleTestsContract<TFixture>(TFixture fix
                 database.PersonInferences.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, SourceInteractionId = interaction.Id, Value = "Synthetic inference" });
                 var analysis = new InteractionAnalysis { Id = Guid.NewGuid(), InteractionId = interaction.Id, Summary = "Synthetic historical analysis" };
                 database.Add(analysis);
-                database.AnalysisConversationMessages.Add(new() { Id = Guid.NewGuid(), InteractionAnalysisId = analysis.Id, Role = "user", Content = "Synthetic history" });
+                database.AnalysisConversationMessages.Add(new() { Id = Guid.NewGuid(), InteractionId = interaction.Id, InteractionAnalysisId = analysis.Id, Role = "user", Content = "Synthetic history" });
                 database.SuggestedProfileUpdates.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, InteractionAnalysisId = analysis.Id, Field = "Notes", SuggestedValue = "Synthetic pending" });
                 database.PersonExternalConnections.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, Platform = "example", Handle = "synthetic" });
                 database.UserProfileExternalConnections.Add(new() { Id = Guid.NewGuid(), UserProfileId = profile, Platform = "example", Handle = "synthetic" });

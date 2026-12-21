@@ -14,6 +14,8 @@ public sealed record TranscriptEvidence(string? Text, Guid Version, TranscriptRe
 
 public interface IAnalysisContextQuery
 {
+    IAsyncEnumerable<AnalysisChatMessage> NewestChatAsync(Guid owner, Guid interactionId, int take,
+        int characterLimit, CancellationToken cancellationToken);
     Task<BoundedContextRead<Interaction>> InteractionAsync(Guid owner, Guid interactionId, AnalysisOptions limits, CancellationToken cancellationToken);
     Task<BoundedContextRead<ProfileEntity>> UserAsync(Guid owner, AnalysisOptions limits, CancellationToken cancellationToken);
     Task<IReadOnlyList<Guid>> ParticipantIdsAsync(Guid owner, Guid interactionId, int maximumCount, CancellationToken cancellationToken);

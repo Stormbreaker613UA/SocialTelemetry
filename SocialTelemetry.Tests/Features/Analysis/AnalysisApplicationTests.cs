@@ -1,4 +1,7 @@
 using System.Data.Common;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -7,6 +10,7 @@ using Microsoft.Extensions.Options;
 using SocialTelemetry.Application.Contracts.AI;
 using SocialTelemetry.Application.Contracts.AI.Models;
 using SocialTelemetry.Application.Contracts.Profiles;
+using SocialTelemetry.Application.Contracts.Storage;
 using SocialTelemetry.Application.Exceptions;
 using SocialTelemetry.Application.Features.Analysis;
 using SocialTelemetry.Application.Options;
@@ -17,6 +21,10 @@ using SocialTelemetry.Infrastructure.Profiles;
 using SocialTelemetry.Application.Features.LocalAccess;
 using SocialTelemetry.Tests.Features.People;
 using AppAnalysis = SocialTelemetry.Application.Features.Analysis.AnalyzeInteraction;
+using History = SocialTelemetry.Application.Features.Analysis.GetForInteraction;
+using Detail = SocialTelemetry.Application.Features.Analysis.GetById;
+using HistoryResponse = SocialTelemetry.Api.Features.Analysis.GetForInteraction.Response;
+using DetailResponse = SocialTelemetry.Api.Features.Analysis.GetById.Response;
 using ProposedUpdate = SocialTelemetry.Application.Contracts.AI.Models.SuggestedProfileUpdate;
 
 namespace SocialTelemetry.Tests.Features.Analysis;
@@ -25,6 +33,257 @@ public abstract class AnalysisApplicationTestsContract<TFixture>(TFixture fixtur
     where TFixture : PeopleApiFixture
 {
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Saved_analysis_round_trips_typed_result_and_provenance_without_reanalysis()
+    {
+        var data = await SeedAsync();
+        var observer = new CommitObserver();
+        using var app = fixture.WithServices(services => services.AddDbContext<AppDbContext>(options => options.AddInterceptors(observer)));
+        await using var scope = app.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        await BindAsync(services, data.Owner);
+        var database = services.GetRequiredService<AppDbContext>();
+        observer.Target = database;
+        var provider = new ProbeProvider(database, observer);
+        var created = await CreateScenario(services, provider).ExecuteAsync(new(data.InteractionId, "private-question", []), Cancellation);
+
+        using var response = await fixture.Client.GetAsync($"/analyses/{created.Id}", Cancellation);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var body = await response.Content.ReadAsStringAsync(Cancellation);
+        Assert.DoesNotContain("private-question", body);
+        Assert.DoesNotContain("resultJson", body);
+        var detail = await response.Content.ReadFromJsonAsync<DetailResponse>(Cancellation);
+        Assert.NotNull(detail);
+        Assert.Equal(created.Id, detail.Id);
+        Assert.Equal(data.InteractionId, detail.InteractionId);
+        Assert.Equal(created.Provider, detail.Provider);
+        Assert.Equal(created.Model, detail.Model);
+        Assert.Equal(created.PromptVersion, detail.PromptVersion);
+        Assert.Equal(created.SchemaVersion, detail.SchemaVersion);
+        Assert.Equal(created.CreatedAt, detail.CreatedAt, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(created.Analysis.Summary, detail.Summary);
+        Assert.Equal(JsonSerializer.Serialize(created.Analysis), JsonSerializer.Serialize(detail.Result));
+        Assert.False(detail.HasNewerEvidence);
+        var legacy = await fixture.Client.GetFromJsonAsync<DetailResponse>($"/analyses/{data.HistoricalId}", Cancellation);
+        Assert.NotNull(legacy);
+        Assert.Equal("Historical summary", legacy.Summary);
+        Assert.Equal("legacy", legacy.SchemaVersion);
+        Assert.Null(legacy.Result);
+        Assert.Null(legacy.PromptVersion);
+        Assert.Equal(1, provider.Calls);
+        Assert.Equal(2, await database.InteractionAnalyses.CountAsync(row => row.InteractionId == data.InteractionId, Cancellation));
+        Assert.Equal(2, await database.SuggestedProfileUpdates.CountAsync(row => row.InteractionAnalysisId == created.Id, Cancellation));
+
+        using var deletion = await fixture.Client.DeleteAsync($"/people/{data.PersonId}", Cancellation);
+        Assert.Equal(HttpStatusCode.OK, deletion.StatusCode);
+        Assert.False(await database.SuggestedProfileUpdates.AnyAsync(row => row.InteractionAnalysisId == created.Id, Cancellation));
+        var historical = await fixture.Client.GetFromJsonAsync<DetailResponse>($"/analyses/{created.Id}", Cancellation);
+        Assert.NotNull(historical);
+        Assert.Equal(JsonSerializer.Serialize(created.Analysis), JsonSerializer.Serialize(historical.Result));
+    }
+
+    [Theory]
+    [InlineData("null-fact")]
+    [InlineData("confidence")]
+    [InlineData("suggestion-field")]
+    [InlineData("suggestion-value")]
+    [InlineData("text-length")]
+    [InlineData("unsupported-version")]
+    public async Task Invalid_saved_result_returns_only_its_metadata_without_rewriting_history(string fault)
+    {
+        var data = await SeedAsync();
+        var result = new InteractionAnalysisResult("Saved summary") { Tone = "private-marker" };
+        result = fault switch
+        {
+            "null-fact" => result with { ObservedFacts = [null!] },
+            "confidence" => result with { Interpretations = [new("Meaning", 1.01m, [data.InteractionId])] },
+            "suggestion-field" => result with { SuggestedProfileUpdates = [new(data.PersonId, "UserProfileId", "value")] },
+            "suggestion-value" => result with { SuggestedProfileUpdates = [new(data.PersonId, "Notes", " ")] },
+            "text-length" => result with { Translation = new string('x', 4001) },
+            "unsupported-version" => result,
+            _ => throw new ArgumentOutOfRangeException(nameof(fault))
+        };
+        var row = new InteractionAnalysis
+        {
+            Id = Guid.NewGuid(), InteractionId = data.InteractionId, CreatedAt = DateTimeOffset.UtcNow,
+            Summary = result.Summary, Provider = "synthetic-provider", Model = "synthetic-model",
+            SchemaVersion = fault == "unsupported-version" ? "unknown-version" : AppAnalysis.AnalysisContract.SchemaVersion,
+            ResultJson = JsonSerializer.Serialize(result, AiContextBuilder.JsonOptions)
+        };
+        await using var scope = fixture.CreateAsyncScope();
+        var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        database.Add(row);
+        await database.SaveChangesAsync(Cancellation);
+        var saved = database.InteractionAnalyses.AsNoTracking().Where(analysis => analysis.Id == row.Id)
+            .Select(analysis => analysis.ResultJson);
+        var before = await saved.SingleAsync(Cancellation);
+        Assert.Contains("private-marker", before);
+
+        using var response = await fixture.Client.GetAsync($"/analyses/{row.Id}", Cancellation);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain("private-marker", await response.Content.ReadAsStringAsync(Cancellation));
+        var detail = await response.Content.ReadFromJsonAsync<DetailResponse>(Cancellation);
+        Assert.NotNull(detail);
+        Assert.Equal(row.Id, detail.Id);
+        Assert.Equal(row.InteractionId, detail.InteractionId);
+        Assert.Equal(row.Summary, detail.Summary);
+        Assert.Equal(row.SchemaVersion, detail.SchemaVersion);
+        Assert.Equal(row.Model, detail.Model);
+        Assert.Equal(row.Provider, detail.Provider);
+        Assert.Null(detail.Result);
+        Assert.Equal(before, await saved.SingleAsync(Cancellation));
+    }
+
+    [Fact]
+    public async Task History_pages_are_bounded_in_SQL_with_stable_ties_and_no_result_payloads()
+    {
+        var data = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var timestamp = DateTimeOffset.UtcNow.AddDays(1);
+        var rows = Enumerable.Range(1, 3).Select(number => new InteractionAnalysis
+        {
+            Id = Guid.NewGuid(), InteractionId = data.InteractionId, CreatedAt = timestamp,
+            Summary = $"Entry {number}", SchemaVersion = AppAnalysis.AnalysisContract.SchemaVersion,
+            ResultJson = """{"summary":"private-incomplete"}"""
+        }).ToArray();
+        database.AddRange(rows);
+        await database.SaveChangesAsync(Cancellation);
+        var observer = new HistoryCommandObserver();
+        using var app = fixture.WithServices(services =>
+        {
+            services.PostConfigure<AnalysisOptions>(options => options.HistoryPageSize = 2);
+            services.AddDbContext<AppDbContext>(options => options.AddInterceptors(observer));
+        });
+        using var client = app.CreateClient();
+        fixture.ConfigureProfileClient(client);
+        var url = $"/interactions/{data.InteractionId}/analyses";
+        var first = await client.GetFromJsonAsync<HistoryResponse>(url, Cancellation);
+        Assert.NotNull(first);
+        Assert.True(first.HasMore);
+        Assert.NotNull(observer.Command);
+        Assert.Contains("LIMIT", observer.Command);
+        Assert.DoesNotContain("ResultJson", observer.Command);
+        var second = await client.GetFromJsonAsync<HistoryResponse>(url + "?offset=2", Cancellation);
+        Assert.NotNull(second);
+        Assert.False(second.HasMore);
+        var ids = rows.Select(row => row.Id).OrderDescending().Append(data.HistoricalId);
+        Assert.Equal(ids, first.Analyses.Concat(second.Analyses).Select(row => row.Id));
+        var pastEnd = await client.GetFromJsonAsync<HistoryResponse>(url + "?offset=4", Cancellation);
+        Assert.NotNull(pastEnd);
+        Assert.Empty(pastEnd.Analyses);
+        using var invalid = await client.GetAsync(url + "?offset=-1", Cancellation);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var incomplete = await client.GetFromJsonAsync<DetailResponse>($"/analyses/{rows[0].Id}", Cancellation);
+        Assert.NotNull(incomplete);
+        Assert.Null(incomplete.Result);
+        Assert.Equal(rows[0].Summary, incomplete.Summary);
+    }
+
+    private sealed class HistoryCommandObserver : DbCommandInterceptor
+    {
+        public string? Command { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("InteractionAnalyses", StringComparison.Ordinal))
+                Command = command.CommandText;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Fact]
+    public async Task History_and_detail_require_admission_and_hide_foreign_and_missing_records()
+    {
+        var data = await SeedAsync();
+        await using (var forged = fixture.CreateAsyncScope())
+        {
+            var services = forged.ServiceProvider;
+            var list = services.GetRequiredService<History.Scenario>();
+            var detail = services.GetRequiredService<Detail.Scenario>();
+            await Assert.ThrowsAsync<LocalProfileAccessException>(() => list.ExecuteAsync(data.InteractionId, 0, Cancellation));
+            var selected = await services.GetRequiredService<LocalProfileSelectionService>().GetAsync(Cancellation);
+            services.GetRequiredService<LocalProfileOperation>().Bind(new(data.Owner, selected.Version), Cancellation);
+            await Assert.ThrowsAsync<LocalAccessException>(() => detail.ExecuteAsync(data.HistoricalId, Cancellation));
+            await Assert.ThrowsAsync<LocalAccessException>(() => list.ExecuteAsync(data.InteractionId, 0, Cancellation));
+        }
+        var other = await fixture.CreateUserProfileAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        await BindAsync(scope.ServiceProvider, other);
+        await Assert.ThrowsAsync<NotFoundException>(() => scope.ServiceProvider.GetRequiredService<Detail.Scenario>()
+            .ExecuteAsync(data.HistoricalId, Cancellation));
+        await Assert.ThrowsAsync<NotFoundException>(() => scope.ServiceProvider.GetRequiredService<History.Scenario>()
+            .ExecuteAsync(data.InteractionId, 0, Cancellation));
+        foreach (var path in new[] { $"/interactions/{data.InteractionId}/analyses", $"/interactions/{Guid.NewGuid()}/analyses",
+                     $"/analyses/{data.HistoricalId}", $"/analyses/{Guid.NewGuid()}" })
+        {
+            using var response = await fixture.Client.GetAsync(path, Cancellation);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.DoesNotContain("Historical summary", await response.Content.ReadAsStringAsync(Cancellation));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Newer_evidence_only_counts_ready_attachments_or_later_reviewed_transcripts(bool transcript)
+    {
+        var data = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var analysis = await database.InteractionAnalyses.SingleAsync(row => row.Id == data.HistoricalId, Cancellation);
+        var audio = "ID3synthetic"u8.ToArray();
+        var attachment = new InteractionAttachment
+        {
+            Id = Guid.NewGuid(), InteractionId = data.InteractionId, Type = transcript ? AttachmentType.Audio : AttachmentType.Text,
+            CreatedAt = analysis.CreatedAt.AddMinutes(transcript ? -1 : 1), Status = transcript ? AttachmentStatus.Ready : AttachmentStatus.Pending,
+            TextContent = transcript ? null : "new text"
+        };
+        if (transcript)
+        {
+            var storage = scope.ServiceProvider.GetRequiredService<IAttachmentStorage>();
+            using var bytes = new MemoryStream(audio);
+            attachment.MimeType = "audio/mpeg";
+            attachment.StorageKey = await storage.SaveAsync(bytes, "synthetic.mp3", attachment.MimeType, Cancellation);
+            Assert.True(await storage.CompleteUploadAsync(attachment.StorageKey, Cancellation));
+        }
+        database.Add(attachment);
+        await database.SaveChangesAsync(Cancellation);
+        var url = $"/analyses/{data.HistoricalId}";
+        var before = await fixture.Client.GetFromJsonAsync<DetailResponse>(url, Cancellation);
+        Assert.NotNull(before);
+        Assert.False(before.HasNewerEvidence);
+        if (transcript)
+        {
+            var reviewed = analysis.CreatedAt.AddMinutes(1);
+            var review = new AttachmentTranscript
+            {
+                AttachmentId = attachment.Id, SourceStorageKey = Guid.NewGuid().ToString("N"), SourceSha256 = Convert.ToHexString(SHA256.HashData(audio)),
+                CreatedAt = reviewed, UpdatedAt = reviewed, ReviewedAt = reviewed, ReviewStatus = TranscriptReviewStatus.Reviewed,
+                Version = Guid.NewGuid(), CorrectedText = "reviewed"
+            };
+            database.Add(review);
+            await database.SaveChangesAsync(Cancellation);
+            var mismatched = await fixture.Client.GetFromJsonAsync<DetailResponse>(url, Cancellation);
+            Assert.NotNull(mismatched);
+            Assert.False(mismatched.HasNewerEvidence);
+            Assert.NotNull(attachment.StorageKey);
+            review.SourceStorageKey = attachment.StorageKey;
+            review.Version = Guid.NewGuid();
+        }
+        else attachment.Status = AttachmentStatus.Ready;
+        await database.SaveChangesAsync(Cancellation);
+        var after = await fixture.Client.GetFromJsonAsync<DetailResponse>(url, Cancellation);
+        Assert.NotNull(after);
+        Assert.True(after.HasNewerEvidence);
+        Assert.Null(after.Result);
+        var page = await fixture.Client.GetFromJsonAsync<HistoryResponse>($"/interactions/{data.InteractionId}/analyses", Cancellation);
+        Assert.NotNull(page);
+        Assert.True(Assert.Single(page.Analyses).HasNewerEvidence);
+    }
 
     [Fact]
     public async Task Direct_analysis_requires_bound_owner_and_rejects_foreign_context_before_provider()

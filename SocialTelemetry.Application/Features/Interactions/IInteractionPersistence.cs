@@ -19,7 +19,8 @@ public interface IInteractionPersistence
 }
 
 public sealed record InteractionDetails(Guid Id, Guid UserProfileId, string Title, string Description,
-    string? UserThoughts, DateTimeOffset OccurredAt, DateTimeOffset CreatedAt, IReadOnlyList<ParticipantDetails> Participants);
+    string? UserThoughts, DateTimeOffset OccurredAt, DateTimeOffset CreatedAt, IReadOnlyList<ParticipantDetails> Participants,
+    string? OutcomeSummary, string? OutcomeConclusions, DateTimeOffset? OutcomeSavedAt, Guid? OutcomeVersion);
 public sealed record ParticipantDetails(Guid Id, string DisplayName);
 public sealed record InteractionSummary(Guid Id, string Title, string Description, string? UserThoughts,
-    DateTimeOffset OccurredAt, DateTimeOffset CreatedAt);
+    DateTimeOffset OccurredAt, DateTimeOffset CreatedAt, string? OutcomeSummary);

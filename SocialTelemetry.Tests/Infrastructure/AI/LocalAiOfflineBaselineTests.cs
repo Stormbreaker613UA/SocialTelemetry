@@ -144,8 +144,8 @@ public abstract class LocalAiOfflineBaselineTestsContract<TFixture>(TFixture fix
         var result = (await response.Content.ReadFromJsonAsync<AnalysisResponse>(Cancellation))!;
         Assert.Equal(LocalAiConfiguration.ProviderId, result.Provider);
         Assert.Equal(Required("SOCIALTELEMETRY_LOCAL_MODEL"), result.RequestedModel);
-        Assert.Equal("interaction-analysis-v2", result.SchemaVersion);
-        Assert.Equal("analyze-interaction-v2", result.PromptVersion);
+        Assert.Equal("interaction-analysis-v3", result.SchemaVersion);
+        Assert.Equal("analyze-interaction-v3", result.PromptVersion);
         return result;
     }
     private static string Required(string name) => Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException("Missing isolated baseline prerequisite: " + name);

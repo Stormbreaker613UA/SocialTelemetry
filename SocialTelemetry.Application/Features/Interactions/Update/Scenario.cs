@@ -13,13 +13,13 @@ public sealed class Scenario(IInteractionPersistence persistence, LocalProfileOp
         cancellationToken = admission.CancellationToken;
         var participantIds = request.ParticipantIds?.Distinct().ToList() ?? [];
 
-        if (string.IsNullOrWhiteSpace(request.Title) ||
-            string.IsNullOrWhiteSpace(request.Description) ||
-            request.OccurredAt == default ||
-            participantIds.Count == 0)
+        if (string.IsNullOrWhiteSpace(request.Title) || participantIds.Count == 0)
         {
-            throw new FeatureValidationException("Title, Description, OccurredAt, and at least one participant are required.");
+            throw new FeatureValidationException("Title and at least one participant are required.");
         }
+
+        if (request.OccurredAt == DateTimeOffset.MinValue)
+            throw new FeatureValidationException("OccurredAt must be a valid date when supplied.");
 
         var interaction = await persistence.FindForUpdateAsync(ownerId, request.Id, cancellationToken);
 
@@ -36,9 +36,11 @@ public sealed class Scenario(IInteractionPersistence persistence, LocalProfileOp
         }
 
         interaction.Title = request.Title.Trim();
-        interaction.Description = request.Description.Trim();
+        if (request.Description is not null)
+            interaction.Description = request.Description.Trim();
         interaction.UserThoughts = request.UserThoughts;
-        interaction.OccurredAt = request.OccurredAt.ToUniversalTime();
+        if (request.OccurredAt is { } occurredAt)
+            interaction.OccurredAt = occurredAt.ToUniversalTime();
 
         var removedParticipants = interaction.Participants
             .Where(participant => !participantIds.Contains(participant.PersonId))

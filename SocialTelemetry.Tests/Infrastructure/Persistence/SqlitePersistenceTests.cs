@@ -36,7 +36,11 @@ public sealed class SqlitePersistenceTests(SqliteApiFixture fixture) : IClassFix
             Assert.False(database.Database.HasPendingModelChanges());
             var migrations = database.GetService<IMigrationsAssembly>();
             Assert.Equal(ProviderMigrationsAssembly.SqliteNamespace, migrations.ModelSnapshot?.GetType().Namespace);
-            Assert.Equal(9, migrations.Migrations.Count);
+            Assert.Equal(13, migrations.Migrations.Count);
+            Assert.Contains("20261221014916_InteractionOutcome", migrations.Migrations.Keys);
+            Assert.Contains("20261220231315_ChatRetry", migrations.Migrations.Keys);
+            Assert.Contains("20261219152006_InteractionChat", migrations.Migrations.Keys);
+            Assert.Contains("20261218175518_AddFollowUpProvenance", migrations.Migrations.Keys);
             Assert.Contains("20261023114329_AddFavoritesAndGroups", migrations.Migrations.Keys);
             Assert.Contains("20261021145335_AddLocalAccess", migrations.Migrations.Keys);
             Assert.Contains("20261022182452_AddProfileDeletionCleanup", migrations.Migrations.Keys);

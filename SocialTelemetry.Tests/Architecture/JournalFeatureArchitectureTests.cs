@@ -78,6 +78,8 @@ public sealed class JournalFeatureArchitectureTests
         Assert.Contains(migratedTypes, type => type == typeof(Api.Features.AiConnection.LocalAiConnectionMiddleware));
         Assert.Contains(migratedTypes, type => type == typeof(Api.Common.Profiles.LocalProfileMiddleware));
         Assert.Contains(migratedTypes, type => type == typeof(Api.Features.Analysis.AnalyzeInteraction.Endpoint));
+        Assert.Contains(migratedTypes, type => type == typeof(Api.Features.Analysis.GetForInteraction.Endpoint));
+        Assert.Contains(migratedTypes, type => type == typeof(Api.Features.Analysis.GetById.Endpoint));
         Assert.Contains(migratedTypes, type => type == typeof(Api.Features.LocalAccess.SignIn.Endpoint));
         Assert.Contains(migratedTypes, type => type == typeof(Api.Features.LocalAccess.Recover.Endpoint));
         Assert.Contains(migratedTypes, type => type == typeof(Api.Common.Profiles.LocalAccessHttpMiddleware));

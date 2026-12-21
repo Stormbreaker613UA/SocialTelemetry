@@ -4,6 +4,10 @@ namespace SocialTelemetry.Application.Options;
 
 public sealed class AnalysisOptions
 {
+    [Range(1, 100)] public int HistoryPageSize { get; set; } = 20;
+    [Range(1, 32_000)] public int FollowUpReplyCharacters { get; set; } = 8_000;
+    [Range(1, 2_000)] public int OutcomeSummaryCharacters { get; set; } = 500;
+    [Range(1, 32_000)] public int OutcomeConclusionsCharacters { get; set; } = 8_000;
     [Range(1, 50)] public int Participants { get; set; } = 10;
     [Range(0, 100)] public int FactsPerPerson { get; set; } = 20;
     [Range(0, 50)] public int InferencesPerPerson { get; set; } = 10;
@@ -25,7 +29,8 @@ public sealed class AnalysisOptions
     [Range(1, 8_000)] public int InferenceValueCharacters { get; set; } = 2_000;
 
     public bool HasConsistentLimits() => TotalImageBytes >= ImageBytes && ImageCount <= EvidenceCount &&
-        new[] { TextEvidenceCharacters, QuestionCharacters, InteractionTitleCharacters,
+        new[] { TextEvidenceCharacters, QuestionCharacters, FollowUpReplyCharacters, OutcomeSummaryCharacters,
+            OutcomeConclusionsCharacters, InteractionTitleCharacters,
             InteractionDescriptionCharacters, UserThoughtsCharacters, ProfileFieldCharacters,
             FactValueCharacters, FactSourceCharacters, InferenceValueCharacters }
         .All(limit => limit <= ContextCharacters);

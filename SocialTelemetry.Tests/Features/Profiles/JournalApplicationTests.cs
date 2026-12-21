@@ -282,7 +282,7 @@ public abstract class JournalApplicationTestsContract<TFixture>(TFixture fixture
             database.Interactions.AddRange(new Interaction { Id = interactionId, UserProfileId = owner }, new Interaction { Id = foreignInteraction, UserProfileId = foreign });
             database.InteractionAnalyses.AddRange(new InteractionAnalysis { Id = analysisId, InteractionId = interactionId, Summary = "Original" },
                 new InteractionAnalysis { Id = foreignAnalysis, InteractionId = foreignInteraction, Summary = "Foreign" });
-            database.AnalysisConversationMessages.Add(new() { Id = messageId, InteractionAnalysisId = analysisId, Role = "user", Content = "Original" });
+            database.AnalysisConversationMessages.Add(new() { Id = messageId, InteractionId = interactionId, InteractionAnalysisId = analysisId, Role = "user", Content = "Original" });
             database.SuggestedProfileUpdates.Add(new() { Id = suggestionId, InteractionAnalysisId = analysisId, PersonId = personId, Field = "Notes", SuggestedValue = "Original" });
             database.PersonExternalConnections.Add(new() { Id = personConnectionId, PersonId = personId, Platform = "Discord", DisplayName = "Original" });
             database.UserProfileExternalConnections.Add(new() { Id = profileConnectionId, UserProfileId = owner, Platform = "Discord", DisplayName = "Original" });
@@ -328,7 +328,7 @@ public abstract class JournalApplicationTestsContract<TFixture>(TFixture fixture
         }
         else if (mutation == "message")
         {
-            var message = await context.AnalysisConversationMessages.SingleAsync(row => row.Id == messageId && row.InteractionAnalysis.Interaction.UserProfileId == owner, Cancellation);
+            var message = await context.AnalysisConversationMessages.SingleAsync(row => row.Id == messageId && row.Interaction.UserProfileId == owner, Cancellation);
             message.Content = "Unsaved"; pending = context.Entry(message);
         }
         else

@@ -50,8 +50,8 @@ public abstract partial class AudioAnalysisTestsContract<TFixture>(TFixture fixt
         using var response = await AnalyzeAsync(client, data);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var created = Assert.IsType<Response>(await response.Content.ReadFromJsonAsync<Response>(Cancellation));
-        Assert.Equal("interaction-analysis-v2", created.SchemaVersion);
-        Assert.Equal("analyze-interaction-v2", created.PromptVersion);
+        Assert.Equal("interaction-analysis-v3", created.SchemaVersion);
+        Assert.Equal("analyze-interaction-v3", created.PromptVersion);
         Assert.Equal("analysis-provider", created.Provider);
         var context = Assert.IsType<InteractionAnalysisContext>(provider.Context);
         var evidence = Assert.Single(context.Evidence);

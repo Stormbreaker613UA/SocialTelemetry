@@ -22,6 +22,22 @@ public abstract class InteractionApplicationTestsContract<TFixture>(TFixture fix
     private CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Direct_create_without_description_builds_owned_analysis_context_without_inventing_text()
+    {
+        var owner = await fixture.CreateUserProfileAsync();
+        var person = await fixture.CreatePersonAsync(new() { UserProfileId = owner, DisplayName = "Participant" });
+        await using var scope = fixture.CreateAsyncScope();
+        await BindAsync(scope.ServiceProvider);
+        var created = await scope.ServiceProvider.GetRequiredService<AppInteractions.Create.Scenario>()
+            .ExecuteAsync(new() { UserProfileId = owner, Title = "Meeting", ParticipantIds = [person] }, Cancellation);
+        Assert.Equal(created.CreatedAt, created.OccurredAt);
+        var builder = scope.ServiceProvider.GetRequiredService<SocialTelemetry.Application.Features.Analysis.AiContextBuilder>();
+        var built = await builder.BuildAsync(created.Id, "A separate question", [], Cancellation);
+        Assert.Equal(string.Empty, built.Context.CurrentInteraction.Description);
+        Assert.Equal(person, Assert.Single(built.Context.CurrentInteraction.ParticipantIds));
+    }
+
+    [Fact]
     public async Task Direct_create_keeps_validation_ownership_distinct_participants_and_UTC()
     {
         var foreignProfile = await fixture.CreateUserProfileAsync();
@@ -34,7 +50,7 @@ public abstract class InteractionApplicationTestsContract<TFixture>(TFixture fix
         var invalid = await Assert.ThrowsAsync<FeatureValidationException>(() => scenario.ExecuteAsync(
             new() { UserProfileId = foreignProfile, Title = " ", Description = "Valid",
                 OccurredAt = DateTimeOffset.UtcNow, ParticipantIds = [foreignPerson] }, Cancellation));
-        Assert.Equal("UserProfileId, Title, Description, OccurredAt, and at least one participant are required.", invalid.Message);
+        Assert.Equal("UserProfileId, Title, and at least one participant are required.", invalid.Message);
         await Assert.ThrowsAsync<NotFoundException>(() => scenario.ExecuteAsync(
             new() { UserProfileId = owner, Title = "Valid", Description = "Valid",
                 OccurredAt = DateTimeOffset.UtcNow, ParticipantIds = [foreignPerson] }, Cancellation));

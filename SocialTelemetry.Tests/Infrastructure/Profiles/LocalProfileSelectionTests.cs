@@ -388,7 +388,10 @@ public abstract class LocalProfileSelectionTestsContract<TFixture>(TFixture fixt
                 INSERT INTO "People" ("Id", "UserProfileId", "DisplayName", "RelationshipContext", "CreatedAt", "UpdatedAt")
                 VALUES ({personId}, {profileId}, {"Existing person"}, {"Unknown"}, {timestamp}, {timestamp})
                 """, Cancellation);
-            database.Interactions.Add(new Interaction { Id = interactionId, UserProfileId = profileId, Title = "Existing journal" });
+            await database.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "Interactions" ("Id", "UserProfileId", "Title", "Description", "OccurredAt", "CreatedAt")
+                VALUES ({interactionId}, {profileId}, {"Existing journal"}, {""}, {timestamp}, {timestamp})
+                """, Cancellation);
             database.InteractionParticipants.Add(new() { InteractionId = interactionId, PersonId = personId });
             database.InteractionAttachments.Add(new()
             {

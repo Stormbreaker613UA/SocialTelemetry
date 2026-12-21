@@ -11,6 +11,10 @@ public sealed class Interaction
     public string? UserThoughts { get; set; }
     public DateTimeOffset OccurredAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    public string? OutcomeSummary { get; set; }
+    public string? OutcomeConclusions { get; set; }
+    public DateTimeOffset? OutcomeSavedAt { get; set; }
+    public Guid? OutcomeVersion { get; set; }
 
     public UserProfile UserProfile { get; set; } = null!;
     public ICollection<InteractionParticipant> Participants { get; set; } = new List<InteractionParticipant>();

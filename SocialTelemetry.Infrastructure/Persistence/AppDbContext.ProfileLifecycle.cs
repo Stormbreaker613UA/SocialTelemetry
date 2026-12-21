@@ -87,6 +87,9 @@ public sealed partial class AppDbContext
         var foreignMembership = await PersonGroupMemberships.AnyAsync(membership =>
             (membership.Group.UserProfileId == owner || membership.Person.UserProfileId == owner) &&
             membership.Group.UserProfileId != membership.Person.UserProfileId, cancellationToken);
-        if (foreignParticipant || foreignInference || foreignSuggestion || foreignMembership) throw new ConflictException();
+        var foreignMessage = await AnalysisConversationMessages.AnyAsync(message => message.InteractionAnalysis != null &&
+            message.InteractionId != message.InteractionAnalysis.InteractionId &&
+            (message.Interaction.UserProfileId == owner || message.InteractionAnalysis.Interaction.UserProfileId == owner), cancellationToken);
+        if (foreignParticipant || foreignInference || foreignSuggestion || foreignMembership || foreignMessage) throw new ConflictException();
     }
 }

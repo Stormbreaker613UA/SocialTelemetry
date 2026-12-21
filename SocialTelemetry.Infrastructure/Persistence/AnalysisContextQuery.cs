@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using SocialTelemetry.Application.Contracts.AI.Models;
 using SocialTelemetry.Application.Features.Analysis;
@@ -10,6 +11,23 @@ namespace SocialTelemetry.Infrastructure.Persistence;
 
 public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisContextQuery
 {
+    public async IAsyncEnumerable<AnalysisChatMessage> NewestChatAsync(Guid owner, Guid interactionId, int take,
+        int characterLimit, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        // Keep the boundary row in order, but don't fetch an oversized body or skip over it.
+        var rows = FollowUpPersistence.NewestOwned(database, owner, interactionId).Take(take)
+            .Select(row => new
+            {
+                row.Role,
+                Content = row.Content.Length <= characterLimit ? row.Content : null
+            });
+        await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            if (row.Content is null || row.Role is not ("user" or "assistant")) yield break;
+            yield return new AnalysisChatMessage(row.Role, row.Content);
+        }
+    }
+
     public async Task<BoundedContextRead<Interaction>> InteractionAsync(Guid owner, Guid interactionId, AnalysisOptions limits, CancellationToken cancellationToken)
     {
         var query = database.Interactions.AsNoTracking().Where(stored => stored.Id == interactionId && stored.UserProfileId == owner);

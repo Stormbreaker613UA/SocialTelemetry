@@ -17,7 +17,7 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.12")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -311,16 +311,40 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("InteractionAnalysisId")
+                    b.Property<Guid?>("InteractionAnalysisId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("InteractionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("LastFailureCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Model")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Provider")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Role")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("SelectedAttachmentIdsJson")
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("InteractionAnalysisId");
+
+                    b.HasIndex("ReplyToMessageId")
+                        .IsUnique();
+
+                    b.HasIndex("InteractionId", "CreatedAt", "Id");
 
                     b.ToTable("AnalysisConversationMessages");
                 });
@@ -396,6 +420,18 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset>("OccurredAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OutcomeConclusions")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("OutcomeSavedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OutcomeSummary")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("OutcomeVersion")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Title")
                         .IsRequired()
@@ -1158,8 +1194,20 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.HasOne("SocialTelemetry.Domain.Interactions.InteractionAnalysis", "InteractionAnalysis")
                         .WithMany("ConversationMessages")
                         .HasForeignKey("InteractionAnalysisId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Interaction", "Interaction")
+                        .WithMany()
+                        .HasForeignKey("InteractionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", null)
+                        .WithOne()
+                        .HasForeignKey("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", "ReplyToMessageId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.Navigation("Interaction");
 
                     b.Navigation("InteractionAnalysis");
                 });

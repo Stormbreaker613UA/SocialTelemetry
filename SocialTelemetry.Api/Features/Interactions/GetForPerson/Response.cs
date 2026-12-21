@@ -8,4 +8,5 @@ public sealed record InteractionResponse(
     string Description,
     string? UserThoughts,
     DateTimeOffset OccurredAt,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? OutcomeSummary);

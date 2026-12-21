@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using SocialTelemetry.Application.Exceptions;
 using SocialTelemetry.Domain.Interactions;
 using SocialTelemetry.Domain.People;
 using SocialTelemetry.Domain.Users;
@@ -123,6 +124,7 @@ public sealed partial class AppDbContext
                     if (entry.State == EntityState.Deleted) deletedAnalyses.Add(analysis.Id);
                     break;
                 case AnalysisConversationMessage:
+                    AddScopeValues(entry, nameof(AnalysisConversationMessage.InteractionId), interactionIds);
                     AddScopeValues(entry, nameof(AnalysisConversationMessage.InteractionAnalysisId), analysisIds);
                     break;
                 case SuggestedProfileUpdate:
@@ -143,11 +145,7 @@ public sealed partial class AppDbContext
         if (profileConnectionIds.Length > 0)
             profiles.UnionWith(await UserProfileExternalConnections.AsNoTracking().Where(connection => profileConnectionIds.Contains(connection.Id))
                 .Select(connection => connection.UserProfileId).ToListAsync(cancellationToken));
-        var messageIds = changes.Where(entry => entry.State != EntityState.Added).Select(entry => entry.Entity)
-            .OfType<AnalysisConversationMessage>().Select(message => message.Id).ToArray();
-        if (messageIds.Length > 0)
-            analysisIds.UnionWith(await AnalysisConversationMessages.AsNoTracking().Where(message => messageIds.Contains(message.Id))
-                .Select(message => message.InteractionAnalysisId).ToListAsync(cancellationToken));
+        await CheckChatOriginsAsync(changes, interactionIds, analysisIds, cancellationToken);
         var suggestionIds = changes.Where(entry => entry.State != EntityState.Added).Select(entry => entry.Entity)
             .OfType<SuggestedProfileUpdate>().Select(suggestion => suggestion.Id).ToArray();
         if (suggestionIds.Length > 0)
@@ -216,6 +214,14 @@ public sealed partial class AppDbContext
                 .Where(suggestion => sourcePersonIds.Contains(suggestion.PersonId))
                 .Select(suggestion => suggestion.InteractionAnalysisId).ToListAsync(cancellationToken));
         }
+        if (deletedAnalyses.Count > 0 || sourceInteractionIds.Length > 0)
+        {
+            if (await AnalysisConversationMessages.AsNoTracking().AnyAsync(message =>
+                message.InteractionAnalysis != null && message.InteractionId != message.InteractionAnalysis.InteractionId &&
+                (deletedAnalyses.Contains(message.InteractionAnalysis.Id) || sourceInteractionIds.Contains(message.InteractionId) ||
+                 sourceInteractionIds.Contains(message.InteractionAnalysis.InteractionId)), cancellationToken))
+                throw new ConflictException();
+        }
         if (deletedAnalyses.Count > 0)
             personIds.UnionWith(await SuggestedProfileUpdates.AsNoTracking()
                 .Where(suggestion => deletedAnalyses.Contains(suggestion.InteractionAnalysisId))
@@ -253,6 +259,83 @@ public sealed partial class AppDbContext
         }
         profiles.UnionWith(await ResolveOrganizationProfilesAsync(changes, deletedProfiles, deletedPeople, cancellationToken));
         return profiles;
+    }
+
+    private async Task CheckChatOriginsAsync(EntityEntry[] changes, HashSet<Guid> interactionIds,
+        HashSet<Guid> analysisIds, CancellationToken cancellationToken)
+    {
+        var messages = changes.Where(entry => entry.Entity is AnalysisConversationMessage).ToArray();
+        var existingIds = messages.Where(entry => entry.State != EntityState.Added)
+            .Select(entry => ((AnalysisConversationMessage)entry.Entity).Id).ToArray();
+        var destinations = new Dictionary<Guid, Guid>();
+        foreach (var entry in changes)
+        {
+            if (entry.Entity is not InteractionAnalysis analysis) continue;
+            if (entry.State == EntityState.Added)
+                destinations.Add(analysis.Id, analysis.InteractionId);
+            else if (entry.State == EntityState.Modified && entry.Property(nameof(InteractionAnalysis.InteractionId)).IsModified)
+            {
+                destinations.Add(analysis.Id, analysis.InteractionId);
+                // Changed messages are checked below using both sides of this save. All other
+                // messages keep their database links, including those never loaded by EF.
+                if (await AnalysisConversationMessages.AsNoTracking().AnyAsync(row =>
+                    row.InteractionAnalysisId == analysis.Id && row.InteractionId != analysis.InteractionId &&
+                    !existingIds.Contains(row.Id), cancellationToken))
+                    throw new NotFoundException();
+            }
+        }
+        if (messages.Length == 0) return;
+
+        var stored = existingIds.Length == 0 ? [] : await AnalysisConversationMessages.AsNoTracking()
+            .Where(row => existingIds.Contains(row.Id))
+            .Select(row => new { row.Id, row.InteractionId, row.InteractionAnalysisId, row.Role, row.ReplyToMessageId })
+            .ToDictionaryAsync(row => row.Id, cancellationToken);
+        var links = new Dictionary<Guid, (Guid Interaction, string Role, Guid? ReplyTo)>();
+        foreach (var entry in messages)
+        {
+            var message = (AnalysisConversationMessage)entry.Entity;
+            var interaction = message.InteractionId;
+            var origin = message.InteractionAnalysisId;
+            var role = message.Role;
+            var replyTo = message.ReplyToMessageId;
+            if (entry.State != EntityState.Added)
+            {
+                if (!stored.TryGetValue(message.Id, out var parent)) throw new NotFoundException();
+                interactionIds.Add(parent.InteractionId);
+                if (parent.InteractionAnalysisId is Guid source) analysisIds.Add(source);
+                if (entry.State == EntityState.Deleted) continue;
+                // A partial update does not write the detached stub's unmodified fields.
+                if (!entry.Property(nameof(message.InteractionId)).IsModified) interaction = parent.InteractionId;
+                if (!entry.Property(nameof(message.InteractionAnalysisId)).IsModified) origin = parent.InteractionAnalysisId;
+                if (!entry.Property(nameof(message.Role)).IsModified) role = parent.Role;
+                if (!entry.Property(nameof(message.ReplyToMessageId)).IsModified) replyTo = parent.ReplyToMessageId;
+                if ((interaction != parent.InteractionId || role != parent.Role) &&
+                    await AnalysisConversationMessages.AnyAsync(row => row.ReplyToMessageId == message.Id &&
+                        !existingIds.Contains(row.Id), cancellationToken))
+                    throw new NotFoundException();
+            }
+            links.Add(message.Id, (interaction, role, replyTo));
+            if (origin is not Guid analysisId) continue;
+            if (!destinations.TryGetValue(analysisId, out var destination))
+            {
+                destination = await InteractionAnalyses.AsNoTracking().Where(row => row.Id == analysisId)
+                    .Select(row => (Guid?)row.InteractionId).SingleOrDefaultAsync(cancellationToken) ?? throw new NotFoundException();
+                destinations.Add(analysisId, destination);
+            }
+            if (interaction != destination) throw new NotFoundException();
+        }
+        foreach (var link in links.Values)
+        {
+            if (link.ReplyTo is not Guid id) continue;
+            if (link.Role != "assistant") throw new NotFoundException();
+            if (links.TryGetValue(id, out var target))
+            {
+                if (target.Interaction != link.Interaction || target.Role != "user") throw new NotFoundException();
+            }
+            else if (stored.ContainsKey(id) || !await AnalysisConversationMessages.AnyAsync(row =>
+                row.Id == id && row.InteractionId == link.Interaction && row.Role == "user", cancellationToken))
+                throw new NotFoundException();
+        }
     }
 
     private static void AddScopeValues(EntityEntry entry, string propertyName, HashSet<Guid> identifiers)

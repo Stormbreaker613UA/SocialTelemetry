@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using SocialTelemetry.Domain.People;
 using SocialTelemetry.Domain.Interactions;
 
@@ -19,8 +20,13 @@ public sealed record AnalysisTranscript(Guid Version, TranscriptReviewStatus Rev
     string SourceStorageKey, string SourceSha256, string? Provider, string? Model, string? TranscriptionVersion);
 public sealed record AnalysisEvidence(Guid Id, AttachmentType Type, IReadOnlyList<EvidenceMessage> Messages,
     string? MimeType, string? ImageDigest, AnalysisTranscript? Transcript = null);
+public sealed record AnalysisChatMessage(string Role, string Content);
 public sealed record InteractionAnalysisContext(AnalysisUser User, AnalysisInteraction CurrentInteraction,
     IReadOnlyList<AnalysisPerson> Participants, IReadOnlyList<AnalysisInteraction> PreviousInteractions,
-    IReadOnlyList<AnalysisEvidence> Evidence, string? UserQuestion);
+    IReadOnlyList<AnalysisEvidence> Evidence, string? UserQuestion)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AnalysisChatMessage>? Conversation { get; init; }
+}
 public sealed record BuiltAnalysisContext(InteractionAnalysisContext Context, IReadOnlyList<AiImageInput> Images,
     string InputJson, string Fingerprint);

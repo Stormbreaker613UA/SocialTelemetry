@@ -521,7 +521,12 @@ public abstract class IdentityFoundationTestsContract<TFixture>(TFixture fixture
                 await legacy.GetService<IMigrator>().MigrateAsync(previous, Cancellation);
                 legacy.UserProfiles.Add(new UserProfile { Id = profileId, DisplayName = "Legacy synthetic owner" });
                 legacy.StorageDatabaseIdentities.Add(new() { Id = 1, StoreId = storeId });
-                legacy.Interactions.Add(new() { Id = interactionId, UserProfileId = profileId, Title = "Legacy journal" });
+                await legacy.SaveChangesAsync(Cancellation);
+                object timestamp = legacy.Database.IsSqlite() ? DateTimeOffset.UnixEpoch.UtcTicks : DateTimeOffset.UnixEpoch;
+                await legacy.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "Interactions" ("Id", "UserProfileId", "Title", "Description", "OccurredAt", "CreatedAt")
+                    VALUES ({interactionId}, {profileId}, {"Legacy journal"}, {""}, {timestamp}, {timestamp})
+                    """, Cancellation);
                 legacy.InteractionAttachments.Add(new()
                 {
                     Id = attachmentId, InteractionId = interactionId, Type = AttachmentType.Audio,

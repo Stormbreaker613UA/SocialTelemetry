@@ -18,7 +18,8 @@ public sealed class Endpoint(Scenario scenario) : Endpoint<Request, Response>
         {
             var interactions = await scenario.ExecuteAsync(request.PersonId, cancellationToken);
             await Send.OkAsync(new Response(interactions.Select(interaction => new InteractionResponse(interaction.Id,
-                interaction.Title, interaction.Description, interaction.UserThoughts, interaction.OccurredAt, interaction.CreatedAt)).ToList()), cancellationToken);
+                interaction.Title, interaction.Description, interaction.UserThoughts, interaction.OccurredAt, interaction.CreatedAt,
+                interaction.OutcomeSummary)).ToList()), cancellationToken);
         }
         catch (FeatureValidationException exception)
         {

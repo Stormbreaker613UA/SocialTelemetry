@@ -15,12 +15,13 @@ public sealed class Scenario(IInteractionPersistence persistence, LocalProfileOp
 
         if (request.UserProfileId == Guid.Empty ||
             string.IsNullOrWhiteSpace(request.Title) ||
-            string.IsNullOrWhiteSpace(request.Description) ||
-            request.OccurredAt == default ||
             participantIds.Count == 0)
         {
-            throw new FeatureValidationException("UserProfileId, Title, Description, OccurredAt, and at least one participant are required.");
+            throw new FeatureValidationException("UserProfileId, Title, and at least one participant are required.");
         }
+
+        if (request.OccurredAt == DateTimeOffset.MinValue)
+            throw new FeatureValidationException("OccurredAt must be a valid date when supplied.");
 
         var userProfileExists = await persistence.ProfileExistsAsync(ownerId, request.UserProfileId, cancellationToken);
 
@@ -36,15 +37,16 @@ public sealed class Scenario(IInteractionPersistence persistence, LocalProfileOp
             throw new NotFoundException();
         }
 
+        var now = DateTimeOffset.UtcNow;
         var interaction = new Interaction
         {
             Id = Guid.NewGuid(),
             UserProfileId = request.UserProfileId,
             Title = request.Title.Trim(),
-            Description = request.Description.Trim(),
+            Description = request.Description?.Trim() ?? string.Empty,
             UserThoughts = request.UserThoughts,
-            OccurredAt = request.OccurredAt.ToUniversalTime(),
-            CreatedAt = DateTimeOffset.UtcNow
+            OccurredAt = request.OccurredAt?.ToUniversalTime() ?? now,
+            CreatedAt = now
         };
 
         interaction.Participants = participantIds

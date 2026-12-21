@@ -23,6 +23,93 @@ public abstract class InteractionsTestsContract<TFixture> : IClassFixture<TFixtu
     }
 
     [Fact]
+    public async Task Create_defaults_missing_or_null_details_to_empty_description_and_creation_time()
+    {
+        var (userProfileId, person, _) = await CreatePeopleAsync();
+        var cancellation = TestContext.Current.CancellationToken;
+        var participantIds = new[] { person, person };
+        var before = DateTimeOffset.UtcNow;
+        using var response = await fixture.Client.PostAsJsonAsync("/interactions",
+            new { userProfileId, title = "  Meeting  ", participantIds }, cancellation);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<CreateInteraction.Response>(cancellation);
+        Assert.NotNull(created);
+        var saved = await GetInteractionAsync(created.Id);
+        Assert.Equal("Meeting", saved.Title);
+        Assert.Equal(person, Assert.Single(saved.Participants).Id);
+        Assert.Equal(string.Empty, saved.Description);
+        Assert.InRange(saved.CreatedAt, before.AddMicroseconds(-1), DateTimeOffset.UtcNow);
+        Assert.Equal(saved.CreatedAt, saved.OccurredAt);
+
+        foreach (var description in new string?[] { null, "   " })
+        {
+            var id = await CreateInteractionAsync(new()
+            {
+                UserProfileId = userProfileId, Title = "Meeting", ParticipantIds = participantIds,
+                Description = description, OccurredAt = null
+            });
+            var stored = await GetInteractionAsync(id);
+            Assert.Equal(string.Empty, stored.Description);
+            Assert.Equal(stored.CreatedAt, stored.OccurredAt);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Update_retains_omitted_or_null_details_and_clears_explicit_blank_description(string clear)
+    {
+        var (owner, person, _) = await CreatePeopleAsync();
+        var cancellation = TestContext.Current.CancellationToken;
+        var occurred = new DateTimeOffset(2025, 6, 4, 10, 30, 0, TimeSpan.FromHours(3));
+        var id = await CreateInteractionAsync(CreateRequest(owner, "Original", [person], occurred));
+        var route = $"/interactions/{id}";
+        var participantIds = new[] { person };
+        using var omitted = await fixture.Client.PutAsJsonAsync(route, new { title = "Changed", participantIds }, cancellation);
+        Assert.Equal(HttpStatusCode.OK, omitted.StatusCode);
+        var retained = await GetInteractionAsync(id);
+        Assert.Equal("Changed", retained.Title);
+        Assert.Equal("Original description", retained.Description);
+        Assert.Equal(occurred.ToUniversalTime(), retained.OccurredAt);
+
+        using var nullable = await fixture.Client.PutAsJsonAsync(route, new
+            { title = "Again", participantIds, description = (string?)null, occurredAt = (DateTimeOffset?)null }, cancellation);
+        Assert.Equal(HttpStatusCode.OK, nullable.StatusCode);
+        var unchanged = await GetInteractionAsync(id);
+        Assert.Equal(retained.Description, unchanged.Description);
+        Assert.Equal(retained.OccurredAt, unchanged.OccurredAt);
+
+        using var cleared = await fixture.Client.PutAsJsonAsync(route,
+            new { title = "Clear", participantIds, description = clear }, cancellation);
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        var updated = await GetInteractionAsync(id);
+        Assert.Equal(string.Empty, updated.Description);
+        Assert.Equal(retained.OccurredAt, updated.OccurredAt);
+        Assert.Equal(retained.CreatedAt, updated.CreatedAt);
+    }
+
+    [Fact]
+    public async Task Create_and_update_still_reject_blank_title_missing_participants_and_explicit_min_date()
+    {
+        var (userProfileId, person, _) = await CreatePeopleAsync();
+        var cancellation = TestContext.Current.CancellationToken;
+        var id = await CreateInteractionAsync(CreateRequest(userProfileId, "Original", [person], DateTimeOffset.UtcNow));
+        foreach (var body in new object[]
+        {
+            new { userProfileId, title = "  ", participantIds = new[] { person } },
+            new { userProfileId, title = "Invalid", participantIds = Array.Empty<Guid>() },
+            new { userProfileId, title = "Invalid", participantIds = new[] { person }, occurredAt = DateTimeOffset.MinValue }
+        })
+        {
+            using var create = await fixture.Client.PostAsJsonAsync("/interactions", body, cancellation);
+            using var update = await fixture.Client.PutAsJsonAsync($"/interactions/{id}", body, cancellation);
+            Assert.Equal(HttpStatusCode.BadRequest, create.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, update.StatusCode);
+        }
+        Assert.Equal("Original", (await GetInteractionAsync(id)).Title);
+    }
+
+    [Fact]
     public async Task Create_with_one_participant_returns_created_interaction()
     {
         var (userProfileId, firstPersonId, _) = await CreatePeopleAsync();

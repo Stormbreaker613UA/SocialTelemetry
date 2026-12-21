@@ -4,6 +4,7 @@ using SocialTelemetry.Application.Contracts.Profiles;
 using SocialTelemetry.Application.Contracts.AI;
 using SocialTelemetry.Application.Exceptions;
 using SocialTelemetry.Application.Contracts.Storage;
+using SocialTelemetry.Application.Features.Interactions.Outcome;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,14 +13,23 @@ using SocialTelemetry.Application.Contracts.AI.Models;
 
 namespace SocialTelemetry.Application.Features.Analysis;
 
+internal sealed record OutcomeDraftContext(PriorHypothesis? PriorHypothesis, OutcomeText? PreviousDraft, string? RevisionInstruction);
+
 public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentStorage storage, AnalysisOptions options,
     TranscriptOptions transcriptOptions, UploadOptions uploadOptions, LocalProfileOperation operation)
 {
     private readonly AnalysisOptions limits = options;
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public async Task<BuiltAnalysisContext> BuildAsync(Guid interactionId, string? userQuestion,
-        IReadOnlyList<Guid>? selectedAttachmentIds, CancellationToken cancellationToken)
+    public Task<BuiltAnalysisContext> BuildAsync(Guid interactionId, string? userQuestion,
+        IReadOnlyList<Guid>? selectedAttachmentIds, CancellationToken cancellationToken) =>
+        BuildCoreAsync(interactionId, userQuestion, selectedAttachmentIds, null, cancellationToken);
+
+    internal Task<BuiltAnalysisContext> BuildDraftAsync(Guid interactionId, OutcomeDraftContext draft, CancellationToken cancellationToken) =>
+        BuildCoreAsync(interactionId, null, [], draft, cancellationToken);
+
+    private async Task<BuiltAnalysisContext> BuildCoreAsync(Guid interactionId, string? userQuestion,
+        IReadOnlyList<Guid>? selectedAttachmentIds, OutcomeDraftContext? draft, CancellationToken cancellationToken)
     {
         var owner = operation.RequireOwner();
         using var admission = await operation.EnterAsync(cancellationToken);
@@ -33,7 +43,9 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
             throw new AiProviderException(AiFailure.EvidenceLimitExceeded);
         var people = RequireRead(await query.PeopleAsync(owner, participantIds, limits, cancellationToken));
         if (people.Count != participantIds.Count) throw new AiProviderException(AiFailure.StaleContext);
-        var history = RequireRead(await query.HistoryAsync(owner, interaction, participantIds, limits, cancellationToken));
+        IReadOnlyList<AnalysisInteraction> history = draft is null
+            ? RequireRead(await query.HistoryAsync(owner, interaction, participantIds, limits, cancellationToken))
+            : [];
         var sourceIds = history.Select(previous => previous.Id).Append(interactionId).ToArray();
         var participants = await LoadParticipantsAsync(interaction.UserProfileId, people, sourceIds, cancellationToken);
         foreach (var field in new[] { user.DisplayName, user.AboutMe, user.CommunicationStyle, user.Goals,
@@ -41,14 +53,47 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
         CheckText(interaction.Title, limits.InteractionTitleCharacters);
         CheckText(interaction.Description, limits.InteractionDescriptionCharacters);
         CheckText(interaction.UserThoughts, limits.UserThoughtsCharacters);
-        var (evidence, images) = await LoadEvidenceAsync(owner, interactionId, selectedAttachmentIds, cancellationToken);
+        IReadOnlyList<AnalysisEvidence> evidence = [];
+        IReadOnlyList<AiImageInput> images = [];
+        if (draft is null)
+            (evidence, images) = await LoadEvidenceAsync(owner, interactionId, selectedAttachmentIds, cancellationToken);
         var context = new InteractionAnalysisContext(new AnalysisUser(user.Id, user.DisplayName, user.AboutMe,
             user.CommunicationStyle, user.Goals, user.Preferences, user.Boundaries, user.AiInstructions),
             new AnalysisInteraction(interaction.Id, interaction.Title, interaction.Description, interaction.UserThoughts,
                 interaction.OccurredAt, participantIds), participants, history, evidence, userQuestion);
-        var json = JsonSerializer.Serialize(context, JsonOptions);
+        string Serialize(InteractionAnalysisContext situation) => draft is null
+            ? JsonSerializer.Serialize(situation, JsonOptions)
+            : JsonSerializer.Serialize(new { Situation = situation, Draft = draft }, JsonOptions);
+
+        var json = Serialize(context);
         CheckText(json, limits.ContextCharacters);
+        var remaining = limits.ContextCharacters - Serialize(context with { Conversation = [] }).Length;
+        var conversation = await LoadConversationAsync(owner, interactionId, remaining, cancellationToken);
+        if (conversation.Count > 0)
+        {
+            context = context with { Conversation = conversation };
+            json = Serialize(context);
+            CheckText(json, limits.ContextCharacters);
+        }
         return new BuiltAnalysisContext(context, images, json, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))));
+    }
+
+    private async Task<IReadOnlyList<AnalysisChatMessage>> LoadConversationAsync(Guid owner, Guid interactionId,
+        int remaining, CancellationToken cancellationToken)
+    {
+        var messages = new List<AnalysisChatMessage>();
+        // Charge the property and brackets only if at least one complete message fits.
+        if (remaining <= 0) return messages;
+        await foreach (var message in query.NewestChatAsync(owner, interactionId, limits.HistoryPageSize, remaining, cancellationToken))
+        {
+            var size = JsonSerializer.Serialize(message, JsonOptions).Length;
+            if (messages.Count > 0) size++; // comma
+            if (size > remaining) break;
+            messages.Add(message);
+            remaining -= size;
+        }
+        messages.Reverse();
+        return messages;
     }
 
     private async Task<IReadOnlyList<AnalysisPerson>> LoadParticipantsAsync(Guid userProfileId,
@@ -66,7 +111,7 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
         return participants;
     }
 
-    private async Task<(IReadOnlyList<AnalysisEvidence> Evidence, IReadOnlyList<AiImageInput> Images)> LoadEvidenceAsync(
+    internal async Task<(IReadOnlyList<AnalysisEvidence> Evidence, IReadOnlyList<AiImageInput> Images)> LoadEvidenceAsync(
         Guid owner, Guid interactionId, IReadOnlyList<Guid>? selectedIds, CancellationToken cancellationToken)
     {
         using var operation = SocialTelemetryTelemetry.Start("analysis.load_evidence", cancellationToken);

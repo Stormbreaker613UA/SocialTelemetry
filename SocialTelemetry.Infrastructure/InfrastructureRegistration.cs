@@ -13,6 +13,8 @@ using SocialTelemetry.Infrastructure.Profiles;
 using SocialTelemetry.Infrastructure.Runtime;
 using SocialTelemetry.Infrastructure.Storage;
 using SocialTelemetry.Infrastructure.Transcription;
+using FollowUp = SocialTelemetry.Application.Features.Analysis.FollowUp;
+using Outcome = SocialTelemetry.Application.Features.Interactions.Outcome;
 
 namespace SocialTelemetry.Infrastructure;
 
@@ -62,6 +64,36 @@ public static class InfrastructureRegistration
         services.AddScoped<SocialTelemetry.Application.Features.AiConnection.Unassigned.Scenario>();
         services.AddScoped<SocialTelemetry.Application.Features.Analysis.IAnalysisContextQuery, AnalysisContextQuery>();
         services.AddScoped<SocialTelemetry.Application.Features.Analysis.IAnalysisPersistence, AnalysisExecutionPersistence>();
+        services.AddScoped<SocialTelemetry.Application.Features.Analysis.IAnalysisHistoryQuery, AnalysisHistoryQuery>();
+        services.AddScoped<Outcome.IOutcomePersistence, OutcomePersistence>();
+        services.AddScoped(services => new Outcome.Draft.Scenario(
+            services.GetRequiredService<Outcome.IOutcomePersistence>(),
+            services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisPersistence>(),
+            services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.AiContextBuilder>(),
+            services.GetRequiredService<IAiClient>(), services.GetRequiredService<IOptions<AnalysisOptions>>().Value,
+            services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped(services => new Outcome.Save.Scenario(services.GetRequiredService<Outcome.IOutcomePersistence>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value, services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped<FollowUp.IFollowUpPersistence, FollowUpPersistence>();
+        services.AddScoped(services => new FollowUp.GetMessages.Scenario(
+            services.GetRequiredService<FollowUp.IFollowUpPersistence>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value, services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped(services => new FollowUp.Send.Scenario(
+            services.GetRequiredService<FollowUp.IFollowUpPersistence>(),
+            services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.AiContextBuilder>(),
+            services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisHistoryQuery>(),
+            services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisContextQuery>(),
+            services.GetRequiredService<IAiClient>(), services.GetRequiredService<IOptions<AnalysisOptions>>().Value,
+            services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped<SocialTelemetry.Application.Features.ProfileSuggestions.ISuggestionPersistence, SuggestionPersistence>();
+        services.AddScoped<SocialTelemetry.Application.Features.ProfileSuggestions.Review.Scenario>();
+        services.AddScoped(services => new SocialTelemetry.Application.Features.ProfileSuggestions.GetPending.Scenario(
+            services.GetRequiredService<SocialTelemetry.Application.Features.ProfileSuggestions.ISuggestionPersistence>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value, services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped<SocialTelemetry.Application.Features.Analysis.GetById.Scenario>();
+        services.AddScoped(services => new SocialTelemetry.Application.Features.Analysis.GetForInteraction.Scenario(
+            services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisHistoryQuery>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value, services.GetRequiredService<LocalProfileOperation>()));
         services.AddScoped(services => new SocialTelemetry.Application.Features.Analysis.AiContextBuilder(
             services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisContextQuery>(),
             services.GetRequiredService<IAttachmentStorage>(), services.GetRequiredService<IOptions<AnalysisOptions>>().Value,
