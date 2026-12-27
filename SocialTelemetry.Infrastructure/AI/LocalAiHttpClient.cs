@@ -30,7 +30,7 @@ public sealed class LocalAiHttpClient(HttpClient httpClient, LocalAiConfiguratio
         return models;
     }
 
-    public async Task<(string Text, string? ReturnedModel)> GenerateAsync(string model, AiTextRequest input,
+    public async Task<AiTextResponse> GenerateAsync(string model, AiTextRequest input,
         CancellationToken cancellationToken)
     {
         configuration.RequireEnabled();
@@ -69,7 +69,10 @@ public sealed class LocalAiHttpClient(HttpClient httpClient, LocalAiConfiguratio
         if (!body.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() != 1)
             throw Malformed();
         var choice = choices[0];
-        RecordCompletion(body, choice);
+        body.TryGetProperty("usage", out var usage);
+        var inputTokens = Count(usage, "prompt_tokens");
+        var outputTokens = Count(usage, "completion_tokens");
+        RecordCompletion(choice, inputTokens, outputTokens, Count(usage, "total_tokens"));
         if (String(choice, "finish_reason") != "stop") throw new AiProviderException(AiFailure.IncompleteResponse);
         if (!choice.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object ||
             String(message, "role") != "assistant") throw Malformed();
@@ -81,7 +84,11 @@ public sealed class LocalAiHttpClient(HttpClient httpClient, LocalAiConfiguratio
         if (string.IsNullOrWhiteSpace(text)) throw Malformed();
         var returned = String(body, "model");
         if (returned is not null && !LocalAiOptions.IsModelId(returned)) throw Malformed();
-        return (text, returned);
+        return new AiTextResponse(text, LocalAiConfiguration.ProviderId, model, returned)
+        {
+            InputTokens = inputTokens,
+            OutputTokens = outputTokens
+        };
     }
 
     private async Task<JsonElement> SendAsync(HttpRequestMessage request, CancellationToken timeoutToken, CancellationToken callerToken)
@@ -124,7 +131,7 @@ public sealed class LocalAiHttpClient(HttpClient httpClient, LocalAiConfiguratio
         catch (JsonException) { throw Malformed(); }
     }
 
-    private void RecordCompletion(JsonElement body, JsonElement choice)
+    private void RecordCompletion(JsonElement choice, int? inputTokens, int? outputTokens, int? totalTokens)
     {
         var finish = String(choice, "finish_reason");
         var category = finish switch
@@ -133,14 +140,13 @@ public sealed class LocalAiHttpClient(HttpClient httpClient, LocalAiConfiguratio
             null => "missing",
             _ => "other"
         };
-        body.TryGetProperty("usage", out var usage);
         JsonElement message = default;
         if (choice.ValueKind == JsonValueKind.Object) choice.TryGetProperty("message", out message);
         var text = String(message, "content");
         // Only bounded counts and a fixed category cross this diagnostic boundary.
         // Neither untrusted finish strings nor model IDs, bodies or exception messages are logged.
         logger?.LogInformation("Local AI completion: finish {FinishCategory}, prompt tokens {PromptTokens}, completion tokens {CompletionTokens}, total tokens {TotalTokens}, output bytes {OutputBytes}, time budget ms {TimeBudgetMs}",
-            category, Count(usage, "prompt_tokens"), Count(usage, "completion_tokens"), Count(usage, "total_tokens"),
+            category, inputTokens, outputTokens, totalTokens,
             text is null ? null : (int?)Encoding.UTF8.GetByteCount(text), (long)configuration.InferenceTimeout.TotalMilliseconds);
     }
 

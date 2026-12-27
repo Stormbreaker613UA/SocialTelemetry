@@ -15,6 +15,8 @@ public sealed record AiSelectedModel(string ProviderId, string ModelId, AiModelC
     }
 
     public IReadOnlyList<AiCapability> Capabilities => CapabilitySupport.SupportedCapabilities;
+    // Effective runtime window for this selection, not the advertised model capacity.
+    public int? ContextWindowTokens { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public AiExecutionBinding? Binding { get; init; }
     public bool Supports(AiCapability capability) => CapabilitySupport.Supports(capability);

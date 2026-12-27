@@ -168,6 +168,82 @@ public sealed class LocalAiProtocolTests
         Assert.True(snapshot.Resolve("new").Supports(AiCapability.Text));
     }
 
+    [Fact]
+    public void Working_window_follows_exact_model_across_reordered_configuration_layers()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LocalAi:CompatibilityProfiles:0:ModelId"] = "model",
+            ["LocalAi:CompatibilityProfiles:0:ContextWindowTokens"] = "4096",
+            ["LocalAi:CompatibilityProfiles:1:ModelId"] = "second",
+            ["LocalAi:CompatibilityProfiles:1:ContextWindowTokens"] = "2048"
+        }).AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LocalAi:CompatibilityProfiles:0:ModelId"] = "MODEL",
+            ["LocalAi:CompatibilityProfiles:1:ModelId"] = "model",
+            ["LocalAi:CompatibilityProfiles:1:Text"] = "Supported",
+            ["LocalAi:CompatibilityProfiles:2:ModelId"] = "second",
+            ["LocalAi:CompatibilityProfiles:2:ContextWindowTokens"] = "8192"
+        }).Build();
+        var options = new LocalAiOptions();
+        LocalAiOptions.Bind(options, configuration);
+        var snapshot = new LocalAiConfiguration(Options.Create(options));
+        var binding = new AiExecutionBinding(Guid.NewGuid(), null, Guid.NewGuid())
+            { ProviderId = LocalAiConfiguration.ProviderId, ModelId = "model" };
+
+        var selected = snapshot.ResolveSelectedModel("model", binding);
+        Assert.True(selected.Supports(AiCapability.Text));
+        Assert.Equal(4096, selected.ContextWindowTokens);
+        Assert.Equal(binding with { ConfigurationRevision = snapshot.Revision }, selected.Binding);
+        Assert.Null(snapshot.ResolveSelectedModel("MODEL", binding with { ModelId = "MODEL" }).ContextWindowTokens);
+        Assert.Equal(8192, snapshot.ResolveSelectedModel("second", binding with { ModelId = "second" }).ContextWindowTokens);
+    }
+
+    [Fact]
+    public void Working_window_is_optional_and_changes_selection_revision_only_in_a_new_snapshot()
+    {
+        var binding = new AiExecutionBinding(Guid.NewGuid(), null, Guid.NewGuid())
+            { ProviderId = LocalAiConfiguration.ProviderId, ModelId = "model" };
+        var options = new LocalAiOptions();
+        AiSelectedModel Select() => new LocalAiConfiguration(Options.Create(options)).ResolveSelectedModel("model", binding);
+
+        Assert.Null(Select().ContextWindowTokens);
+        var profile = new LocalModelCompatibility { ModelId = "model" };
+        options.CompatibilityProfiles.Add(profile);
+        var unspecified = Select();
+        Assert.Null(unspecified.ContextWindowTokens);
+        profile.ContextWindowTokens = 4096;
+        var snapshot = new LocalAiConfiguration(Options.Create(options));
+        var original = snapshot.ResolveSelectedModel("model", binding);
+        Assert.NotEqual(unspecified.Binding, original.Binding);
+        Assert.Equal(original.Binding, Select().Binding);
+
+        profile.ContextWindowTokens = 8192;
+        Assert.Equal(4096, snapshot.ResolveSelectedModel("model", binding).ContextWindowTokens);
+        var changed = Select();
+        Assert.Equal(8192, changed.ContextWindowTokens);
+        Assert.NotEqual(original.Binding, changed.Binding);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("2147483648")]
+    [InlineData("private-value")]
+    public void Invalid_working_window_fails_binding_without_disclosing_model_or_value(string invalid)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LocalAi:CompatibilityProfiles:0:ModelId"] = "private-model",
+            ["LocalAi:CompatibilityProfiles:0:ContextWindowTokens"] = invalid
+        }).Build();
+        var error = Assert.Throws<OptionsValidationException>(() => LocalAiOptions.Bind(new(), configuration));
+        Assert.Contains("ContextWindowTokens", error.Message);
+        Assert.DoesNotContain("private-model", error.Message);
+        Assert.DoesNotContain(invalid, error.Message);
+    }
+
     [Theory]
     [InlineData("duplicate")]
     [InlineData("field")]
@@ -202,6 +278,8 @@ public sealed class LocalAiProtocolTests
             StructuredOutput = new("original-schema", schema)
         }, Cancellation);
         Assert.Equal("returned", result.ReturnedModel);
+        Assert.Null(result.InputTokens);
+        Assert.Null(result.OutputTokens);
         using var body = JsonDocument.Parse(Assert.IsType<string>(payload));
         Assert.Equal("new-model", body.RootElement.GetProperty("model").GetString());
         Assert.False(body.RootElement.GetProperty("stream").GetBoolean());
@@ -246,6 +324,30 @@ public sealed class LocalAiProtocolTests
         var configuration = new LocalAiConfiguration(Options.Create(new LocalAiOptions
             { Enabled = true, BaseUri = "http://127.0.0.1/v1", CatalogMode = LocalCatalogMode.Configured, ConfiguredModels = ["my-model"] }));
         Assert.Equal("my-model", Assert.Single(await new LocalAiHttpClient(new HttpClient(handler), configuration).ModelsAsync(Cancellation)));
+    }
+
+    [Theory]
+    [InlineData("""{"prompt_tokens":17,"completion_tokens":8,"total_tokens":25}""", 17, 8)]
+    [InlineData("""{"prompt_tokens":0,"total_tokens":12}""", 0, null)]
+    [InlineData("""{"completion_tokens":0}""", null, 0)]
+    [InlineData("""{"prompt_tokens":-1,"completion_tokens":3}""", null, 3)]
+    [InlineData("""{"prompt_tokens":1.5,"completion_tokens":2147483648}""", null, null)]
+    [InlineData("""{"prompt_tokens":"17","completion_tokens":null}""", null, null)]
+    [InlineData("[]", null, null)]
+    public async Task Completion_preserves_only_reported_valid_token_counts(string usage, int? input, int? output)
+    {
+        using var handler = new Handler((_, _) => Task.FromResult(Json($$$"""
+            {"model":"returned","usage":{{{usage}}},
+             "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer"}}]}
+            """)));
+        AiTextResponse result = await Client(handler).GenerateAsync("requested", new("instructions", "input"), Cancellation);
+
+        Assert.Equal("answer", result.Text);
+        Assert.Equal(LocalAiConfiguration.ProviderId, result.ProviderId);
+        Assert.Equal("requested", result.RequestedModel);
+        Assert.Equal("returned", result.Model);
+        Assert.Equal(input, result.InputTokens);
+        Assert.Equal(output, result.OutputTokens);
     }
 
     private static LocalAiHttpClient Client(HttpMessageHandler handler, int bytes = 2097152,

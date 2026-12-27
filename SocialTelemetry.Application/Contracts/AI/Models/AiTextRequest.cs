@@ -12,6 +12,8 @@ public sealed record AiStructuredOutput(string Name, System.Text.Json.JsonElemen
 public sealed record AiTextResponse(string Text, string ProviderId, string RequestedModel, string? ReturnedModel)
 {
     public string Model => string.IsNullOrWhiteSpace(ReturnedModel) ? RequestedModel : ReturnedModel;
+    public int? InputTokens { get; init; }
+    public int? OutputTokens { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public Guid ExecutionId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]

@@ -11,8 +11,7 @@ public sealed class LocalAiClient(ProfileAiAccess access, LocalAiConfiguration c
         configuration.RequireEnabled();
         var captured = await access.CaptureAsync(cancellationToken);
         if (captured.Provider != LocalAiConfiguration.ProviderId) throw Invalidated();
-        return new(captured.Provider, captured.Model, configuration.Resolve(captured.Model))
-            { Binding = captured.Binding with { ConfigurationRevision = configuration.Revision } };
+        return configuration.ResolveSelectedModel(captured.Model, captured.Binding);
     }
 
     public async Task<AiTextResponse> GenerateTextAsync(AiTextRequest request, CancellationToken cancellationToken)
@@ -33,7 +32,7 @@ public sealed class LocalAiClient(ProfileAiAccess access, LocalAiConfiguration c
             if (!models.Contains(selected.ModelId, StringComparer.Ordinal)) throw new AiProviderException(AiFailure.ModelUnavailable);
             lifetime.Token.ThrowIfCancellationRequested();
             var generated = await transport.GenerateAsync(selected.ModelId, request, lifetime.Token);
-            var result = new AiTextResponse(generated.Text, selected.ProviderId, selected.ModelId, generated.ReturnedModel)
+            var result = generated with
             {
                 Binding = selected.Binding, ExecutionId = Guid.NewGuid(), LifetimeCancellationToken = captured.Lifetime
             };

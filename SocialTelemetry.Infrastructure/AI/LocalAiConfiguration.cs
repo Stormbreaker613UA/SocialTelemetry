@@ -11,6 +11,7 @@ public sealed class LocalAiConfiguration
 {
     public const string ProviderId = "local-openai-compatible";
     private readonly IReadOnlyDictionary<string, AiModelCapabilities> capabilities;
+    private readonly IReadOnlyDictionary<string, int?> contextWindows;
     public bool Enabled { get; }
     public Uri? BaseUri { get; }
     public LocalCatalogMode CatalogMode { get; }
@@ -33,8 +34,14 @@ public sealed class LocalAiConfiguration
         ConfiguredModels = Array.AsReadOnly(options.ConfiguredModels.ToArray());
         capabilities = options.CompatibilityProfiles.ToDictionary(profile => profile.ModelId,
             profile => new AiModelCapabilities(profile.Text, profile.Vision, profile.StructuredOutput), StringComparer.Ordinal);
+        contextWindows = options.CompatibilityProfiles.Where(profile => profile.ContextWindowTokens.HasValue)
+            .ToDictionary(profile => profile.ModelId, profile => profile.ContextWindowTokens, StringComparer.Ordinal);
         Revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             { Enabled, Endpoint = BaseUri?.AbsoluteUri, CatalogMode, ConfiguredModels, Capabilities = capabilities })));
+        // Keep the original revision for configurations without an explicit working window.
+        if (contextWindows.Count > 0)
+            Revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+                { Revision, ContextWindows = contextWindows })));
         ResponseBytes = options.ResponseBytes;
         RequestBytes = options.RequestBytes;
         CatalogCount = options.CatalogCount;
@@ -49,4 +56,11 @@ public sealed class LocalAiConfiguration
     }
 
     public AiModelCapabilities Resolve(string model) => capabilities.TryGetValue(model, out var support) ? support : new();
+
+    internal AiSelectedModel ResolveSelectedModel(string model, AiExecutionBinding binding) =>
+        new(ProviderId, model, Resolve(model))
+        {
+            ContextWindowTokens = contextWindows.GetValueOrDefault(model),
+            Binding = binding with { ConfigurationRevision = Revision }
+        };
 }
