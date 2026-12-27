@@ -12,6 +12,8 @@ public sealed class AnalysisConversationMessage
     public string Content { get; set; } = string.Empty;
     public string? Provider { get; set; }
     public string? Model { get; set; }
+    public int? InputTokens { get; set; }
+    public int? OutputTokens { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 
     public Interaction Interaction { get; set; } = null!;

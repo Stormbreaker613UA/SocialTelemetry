@@ -254,6 +254,8 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Null(one.Question.Model);
         Assert.Equal(LocalAiConfiguration.ProviderId, one.Reply.Provider);
         Assert.Equal("returned-local-a", one.Reply.Model);
+        Assert.Null(one.Reply.InputTokens);
+        Assert.Null(one.Reply.OutputTokens);
         Assert.Equal("Answer for local-a", one.Reply.Content);
         Assert.True(one.Question.CreatedAt < one.Reply.CreatedAt);
         Assert.DoesNotContain("Personal preference", server.Instructions);
@@ -409,7 +411,13 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.NotNull(page);
         Assert.True(page.HasMore);
         Assert.Equal(new[] { "Old 2", "Old 3" }, page.Messages.Select(row => row.Content));
-        Assert.All(page.Messages, row => { Assert.Null(row.Provider); Assert.Null(row.Model); });
+        Assert.All(page.Messages, row =>
+        {
+            Assert.Null(row.Provider);
+            Assert.Null(row.Model);
+            Assert.Null(row.InputTokens);
+            Assert.Null(row.OutputTokens);
+        });
         using var invalid = await client.GetAsync($"/interactions/{id}/messages?offset=-1", Cancellation);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
@@ -590,6 +598,50 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Equal(0, input.RootElement.GetProperty("conversation").GetArrayLength());
         var saved = await current.GetFromJsonAsync<History.Result>(path, Cancellation);
         Assert.Equal(new[] { question with { CanRetry = false, LastFailureCode = null }, turn.Reply }, saved!.Messages);
+    }
+
+    [Theory]
+    [InlineData(37, 0)]
+    [InlineData(0, 12)]
+    [InlineData(-1, 5)]
+    public async Task Chat_usage_survives_reopening_and_replay_without_entering_the_prompt(int input, int output)
+    {
+        var id = (await SeedAsync()).Interaction;
+        var path = $"/interactions/{id}/messages";
+        Turn original;
+        using (var server = new TextServer { Usage = (input, output) })
+        using (var host = new LocalHost(fixture, server))
+        using (var client = host.Client())
+        {
+            await SelectAsync(client, "local-a");
+            original = await AskAsync(client, id, "First detail");
+            Assert.Null(original.Question.InputTokens);
+            Assert.Null(original.Question.OutputTokens);
+            Assert.Equal(input < 0 ? null : input, original.Reply.InputTokens);
+            Assert.Equal(output, original.Reply.OutputTokens);
+            Assert.Equal(1, server.Calls);
+        }
+
+        using var next = new TextServer();
+        using var reopened = new LocalHost(fixture, next);
+        using var current = reopened.Client();
+        var history = await current.GetFromJsonAsync<History.Result>(path, Cancellation);
+        Assert.Equal(new[] { original.Question, original.Reply }, Assert.IsType<History.Result>(history).Messages);
+        var request = new { messageId = original.Question.Id, question = original.Question.Content };
+        using var replay = await current.PostAsJsonAsync(path, request, Cancellation);
+        using var retry = await current.PostAsJsonAsync($"{path}/{request.messageId}/retry", new { }, Cancellation);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(original, await replay.Content.ReadFromJsonAsync<Turn>(Cancellation));
+        Assert.Equal(original, await retry.Content.ReadFromJsonAsync<Turn>(Cancellation));
+        Assert.Equal(0, next.Calls);
+
+        var later = await AskAsync(current, id, "Next detail");
+        Assert.Null(later.Reply.InputTokens);
+        Assert.Null(later.Reply.OutputTokens);
+        Assert.Contains(original.Reply.Content, next.Input);
+        Assert.DoesNotContain("inputTokens", next.Input, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("outputTokens", next.Input, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -815,6 +867,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
 
     private sealed class TextServer : HttpMessageHandler
     {
+        public (int Input, int Output)? Usage { get; init; }
         public int Calls { get; private set; }
         public bool Fail { get; init; }
         public bool Timeout { get; init; }
@@ -844,11 +897,12 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
             if (Pause) await Continue.Task.WaitAsync(TimeSpan.FromSeconds(30), Cancellation);
             if (Timeout) throw new TaskCanceledException();
             if (Fail) return new(HttpStatusCode.ServiceUnavailable);
-            return new(HttpStatusCode.OK)
-            {
-                Content = JsonContent.Create(new { model = $"returned-{model}", choices = new[]
-                    { new { finish_reason = "stop", message = new { role = "assistant", content = $"Answer for {model}" } } } })
-            };
+            var choices = new[] { new { finish_reason = "stop", message = new { role = "assistant", content = $"Answer for {model}" } } };
+            var content = Usage is { } counts
+                ? JsonContent.Create(new { model = $"returned-{model}", choices,
+                    usage = new { prompt_tokens = counts.Input, completion_tokens = counts.Output } })
+                : JsonContent.Create(new { model = $"returned-{model}", choices });
+            return new(HttpStatusCode.OK) { Content = content };
         }
     }
 }

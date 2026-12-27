@@ -26,7 +26,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             row.CreatedAt, row.Provider, row.Model, row.ReplyToMessageId,
             row.Role == "user" && row.SelectedAttachmentIdsJson != null &&
                 !database.AnalysisConversationMessages.Any(answer => answer.ReplyToMessageId == row.Id),
-            row.LastFailureCode)).ToListAsync(cancellationToken);
+            row.LastFailureCode, row.InputTokens, row.OutputTokens)).ToListAsync(cancellationToken);
         if (rows.Count == 0 && !await database.Interactions.AsNoTracking()
                 .AnyAsync(row => row.Id == interactionId && row.UserProfileId == owner, cancellationToken))
             throw new NotFoundException();
@@ -96,7 +96,8 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
 
     private static Message ToMessage(AnalysisConversationMessage row) =>
         new(row.Id, row.InteractionId, row.InteractionAnalysisId, row.Role, row.Content, row.CreatedAt, row.Provider,
-            row.Model, row.ReplyToMessageId, LastFailureCode: row.LastFailureCode);
+            row.Model, row.ReplyToMessageId, LastFailureCode: row.LastFailureCode,
+            InputTokens: row.InputTokens, OutputTokens: row.OutputTokens);
 
     public async Task RecordFailureAsync(Guid owner, Message question, AiFailure failure, CancellationToken cancellationToken)
     {
@@ -176,6 +177,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
     private static AnalysisConversationMessage ToEntity(Message message) => new()
     {
         Id = message.Id, InteractionId = message.InteractionId, InteractionAnalysisId = message.AnalysisId, Role = message.Role,
-        Content = message.Content, CreatedAt = message.CreatedAt, ReplyToMessageId = message.ReplyToMessageId, Provider = message.Provider, Model = message.Model
+        Content = message.Content, CreatedAt = message.CreatedAt, ReplyToMessageId = message.ReplyToMessageId,
+        Provider = message.Provider, Model = message.Model, InputTokens = message.InputTokens, OutputTokens = message.OutputTokens
     };
 }

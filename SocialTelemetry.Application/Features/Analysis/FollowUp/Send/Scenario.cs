@@ -218,6 +218,8 @@ public sealed class Scenario(IFollowUpPersistence persistence, AiContextBuilder 
         var time = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
         if (time <= latest) time = latest.AddMicroseconds(1);
         return new Message(Guid.NewGuid(), question.InteractionId, original.AnalysisId, "assistant", response.Text,
-            time, response.ProviderId, response.Model, question.Id);
+            time, response.ProviderId, response.Model, question.Id,
+            InputTokens: response.InputTokens is >= 0 ? response.InputTokens : null,
+            OutputTokens: response.OutputTokens is >= 0 ? response.OutputTokens : null);
     }
 }

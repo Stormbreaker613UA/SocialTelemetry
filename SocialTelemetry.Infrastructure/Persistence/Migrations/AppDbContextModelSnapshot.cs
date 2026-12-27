@@ -311,6 +311,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("InputTokens")
+                        .HasColumnType("integer");
+
                     b.Property<Guid?>("InteractionAnalysisId")
                         .HasColumnType("uuid");
 
@@ -323,6 +326,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Model")
                         .HasColumnType("text");
+
+                    b.Property<int?>("OutputTokens")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Provider")
                         .HasColumnType("text");

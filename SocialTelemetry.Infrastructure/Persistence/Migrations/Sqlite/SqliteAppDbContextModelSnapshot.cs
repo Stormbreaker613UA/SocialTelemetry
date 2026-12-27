@@ -350,6 +350,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
                     b.Property<long>("CreatedAt")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("InputTokens")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid?>("InteractionAnalysisId")
                         .HasColumnType("TEXT");
 
@@ -362,6 +365,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
 
                     b.Property<string>("Model")
                         .HasColumnType("TEXT");
+
+                    b.Property<int?>("OutputTokens")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("Provider")
                         .HasColumnType("TEXT");

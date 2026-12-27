@@ -4,7 +4,8 @@ using SocialTelemetry.Application.Contracts.AI.Models;
 namespace SocialTelemetry.Application.Features.Analysis.FollowUp;
 
 public sealed record Message(Guid Id, Guid InteractionId, Guid? AnalysisId, string Role, string Content, DateTimeOffset CreatedAt,
-    string? Provider, string? Model, Guid? ReplyToMessageId = null, bool CanRetry = false, string? LastFailureCode = null);
+    string? Provider, string? Model, Guid? ReplyToMessageId = null, bool CanRetry = false, string? LastFailureCode = null,
+    int? InputTokens = null, int? OutputTokens = null);
 
 public sealed record Turn(Message Question, Message Reply);
 public sealed record Delivery(Turn Turn, bool Replayed);
