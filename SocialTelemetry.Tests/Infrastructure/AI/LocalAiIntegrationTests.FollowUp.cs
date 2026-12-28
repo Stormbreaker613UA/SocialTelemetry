@@ -867,6 +867,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
 
     private sealed class TextServer : HttpMessageHandler
     {
+        public string? FirstAnswer { get; init; }
         public (int Input, int Output)? Usage { get; init; }
         public int Calls { get; private set; }
         public bool Fail { get; init; }
@@ -897,7 +898,8 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
             if (Pause) await Continue.Task.WaitAsync(TimeSpan.FromSeconds(30), Cancellation);
             if (Timeout) throw new TaskCanceledException();
             if (Fail) return new(HttpStatusCode.ServiceUnavailable);
-            var choices = new[] { new { finish_reason = "stop", message = new { role = "assistant", content = $"Answer for {model}" } } };
+            var answer = Calls == 1 && FirstAnswer is not null ? FirstAnswer : $"Answer for {model}";
+            var choices = new[] { new { finish_reason = "stop", message = new { role = "assistant", content = answer } } };
             var content = Usage is { } counts
                 ? JsonContent.Create(new { model = $"returned-{model}", choices,
                     usage = new { prompt_tokens = counts.Input, completion_tokens = counts.Output } })

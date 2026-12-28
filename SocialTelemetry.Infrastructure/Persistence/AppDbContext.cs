@@ -36,6 +36,8 @@ public sealed partial class AppDbContext(
     public DbSet<InteractionAttachment> InteractionAttachments => Set<InteractionAttachment>();
     public DbSet<AttachmentTranscript> AttachmentTranscripts => Set<AttachmentTranscript>();
     public DbSet<InteractionAnalysis> InteractionAnalyses => Set<InteractionAnalysis>();
+    public DbSet<Chat> Chats => Set<Chat>();
+    public DbSet<ChatSummary> ChatSummaries => Set<ChatSummary>();
     public DbSet<AnalysisConversationMessage> AnalysisConversationMessages => Set<AnalysisConversationMessage>();
     public DbSet<SuggestedProfileUpdate> SuggestedProfileUpdates => Set<SuggestedProfileUpdate>();
 
@@ -81,6 +83,11 @@ public sealed partial class AppDbContext(
     {
         if (localAccessMutation) return await SaveSecurityChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         if (HasAccountSecurityChanges()) return await SaveAccountSecurityChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        foreach (var entry in ChangeTracker.Entries<Interaction>().Where(entry => entry.State == EntityState.Added).ToArray())
+        {
+            if (Chats.Local.FindEntry(entry.Entity.Id) is null)
+                Chats.Add(new Chat { Id = entry.Entity.Id });
+        }
         var obsoleteAvatarKeys = avatarCleanup is null
             ? []
             : await avatarCleanup.FindObsoleteKeysAsync(this, cancellationToken);
@@ -121,7 +128,7 @@ public sealed partial class AppDbContext(
         entry.Entity is UserProfile or UserProfileExternalConnection or Person or PersonExternalConnection or
             PersonGroup or PersonGroupMembership or PersonFact or PersonInference or Interaction or
             InteractionParticipant or InteractionAttachment or AttachmentTranscript or InteractionAnalysis or
-            AnalysisConversationMessage or SuggestedProfileUpdate).ToArray();
+            Chat or ChatSummary or AnalysisConversationMessage or SuggestedProfileUpdate).ToArray();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {

@@ -154,7 +154,7 @@ public sealed class FoundationLifecycleTests(PeopleApiFixture fixture) : IClassF
         database.InteractionParticipants.Add(new InteractionParticipant { Interaction = interaction, Person = person });
         database.InteractionAttachments.Add(new InteractionAttachment { Id = Guid.NewGuid(), Interaction = interaction, Type = AttachmentType.Text, TextContent = "Synthetic evidence" });
         database.SuggestedProfileUpdates.Add(new SuggestedProfileUpdate { Id = Guid.NewGuid(), Person = person, InteractionAnalysis = analysis, Field = "Notes", SuggestedValue = "Synthetic proposal" });
-        database.AnalysisConversationMessages.Add(new AnalysisConversationMessage { Id = Guid.NewGuid(), Interaction = interaction, InteractionAnalysis = analysis, Role = "user", Content = "Synthetic historical message" });
+        database.AnalysisConversationMessages.Add(new AnalysisConversationMessage { Id = Guid.NewGuid(), InteractionId = interaction.Id, InteractionAnalysis = analysis, Role = "user", Content = "Synthetic historical message" });
         database.PersonExternalConnections.Add(new PersonExternalConnection { Id = Guid.NewGuid(), PersonId = person.Id, Platform = "example" });
         database.UserProfileExternalConnections.Add(new UserProfileExternalConnection { Id = Guid.NewGuid(), UserProfileId = profile.Id, Platform = "example" });
         await database.SaveChangesAsync(Cancellation);

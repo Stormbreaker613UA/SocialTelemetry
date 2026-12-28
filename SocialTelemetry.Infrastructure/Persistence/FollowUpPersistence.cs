@@ -12,7 +12,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
     internal static IOrderedQueryable<AnalysisConversationMessage> NewestOwned(AppDbContext database,
         Guid owner, Guid interactionId, Guid? excludeQuestion = null) =>
         database.AnalysisConversationMessages.AsNoTracking()
-            .Where(row => row.Id != excludeQuestion && row.InteractionId == interactionId && row.Interaction.UserProfileId == owner &&
+            .Where(row => row.Id != excludeQuestion && row.InteractionId == interactionId && row.Chat.Interaction.UserProfileId == owner &&
                 (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == interactionId))
             .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id);
 
@@ -83,7 +83,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
     private async Task<SavedQuestion?> FindAsync(Guid owner, Guid interactionId, Guid id, CancellationToken token)
     {
         var messages = database.AnalysisConversationMessages.AsNoTracking()
-            .Where(row => row.InteractionId == interactionId && row.Interaction.UserProfileId == owner &&
+            .Where(row => row.InteractionId == interactionId && row.Chat.Interaction.UserProfileId == owner &&
                 (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == interactionId));
         var question = await messages.SingleOrDefaultAsync(row => row.Id == id, token);
         if (question is null) return null;
@@ -106,7 +106,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         await database.LockAnalysisContextAsync(owner, cancellationToken);
         var code = failure.ToString();
         await database.AnalysisConversationMessages.Where(row => row.Id == question.Id &&
-                row.InteractionId == question.InteractionId && row.Interaction.UserProfileId == owner &&
+                row.InteractionId == question.InteractionId && row.Chat.Interaction.UserProfileId == owner &&
                 row.Role == "user" && row.SelectedAttachmentIdsJson != null &&
                 !database.AnalysisConversationMessages.Any(reply => reply.ReplyToMessageId == row.Id))
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.LastFailureCode, code), cancellationToken);

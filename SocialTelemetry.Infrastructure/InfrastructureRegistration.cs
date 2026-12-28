@@ -78,13 +78,19 @@ public static class InfrastructureRegistration
         services.AddScoped(services => new FollowUp.GetMessages.Scenario(
             services.GetRequiredService<FollowUp.IFollowUpPersistence>(),
             services.GetRequiredService<IOptions<AnalysisOptions>>().Value, services.GetRequiredService<LocalProfileOperation>()));
+        services.AddScoped<FollowUp.Compact.IChatSummaryPersistence, ChatSummaryPersistence>();
+        services.AddScoped(services => new FollowUp.Compact.Scenario(
+            services.GetRequiredService<FollowUp.Compact.IChatSummaryPersistence>(), services.GetRequiredService<IAiClient>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value, services.GetRequiredService<LocalProfileOperation>()));
         services.AddScoped(services => new FollowUp.Send.Scenario(
             services.GetRequiredService<FollowUp.IFollowUpPersistence>(),
             services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.AiContextBuilder>(),
             services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisHistoryQuery>(),
             services.GetRequiredService<SocialTelemetry.Application.Features.Analysis.IAnalysisContextQuery>(),
             services.GetRequiredService<IAiClient>(), services.GetRequiredService<IOptions<AnalysisOptions>>().Value,
-            services.GetRequiredService<LocalProfileOperation>()));
+            services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<FollowUp.Compact.IChatSummaryPersistence>(),
+            services.GetRequiredService<FollowUp.Compact.Scenario>()));
         services.AddScoped<SocialTelemetry.Application.Features.ProfileSuggestions.ISuggestionPersistence, SuggestionPersistence>();
         services.AddScoped<SocialTelemetry.Application.Features.ProfileSuggestions.Review.Scenario>();
         services.AddScoped(services => new SocialTelemetry.Application.Features.ProfileSuggestions.GetPending.Scenario(

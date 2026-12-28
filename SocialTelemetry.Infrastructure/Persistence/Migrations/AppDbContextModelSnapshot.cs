@@ -318,7 +318,8 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("InteractionId")
-                        .HasColumnType("uuid");
+                        .HasColumnType("uuid")
+                        .HasColumnName("ChatId");
 
                     b.Property<string>("LastFailureCode")
                         .HasMaxLength(64)
@@ -409,6 +410,53 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.HasKey("AttachmentId");
 
                     b.ToTable("AttachmentTranscripts");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Interactions.Chat", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Chats");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Interactions.ChatSummary", b =>
+                {
+                    b.Property<Guid>("ChatId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("ThroughCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ThroughMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ChatId");
+
+                    b.ToTable("ChatSummaries");
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.Interaction", b =>
@@ -1202,7 +1250,7 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                         .HasForeignKey("InteractionAnalysisId")
                         .OnDelete(DeleteBehavior.SetNull);
 
-                    b.HasOne("SocialTelemetry.Domain.Interactions.Interaction", "Interaction")
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Chat", "Chat")
                         .WithMany()
                         .HasForeignKey("InteractionId")
                         .OnDelete(DeleteBehavior.Cascade)
@@ -1213,7 +1261,7 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                         .HasForeignKey("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", "ReplyToMessageId")
                         .OnDelete(DeleteBehavior.NoAction);
 
-                    b.Navigation("Interaction");
+                    b.Navigation("Chat");
 
                     b.Navigation("InteractionAnalysis");
                 });
@@ -1227,6 +1275,28 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Attachment");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Interactions.Chat", b =>
+                {
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Interaction", "Interaction")
+                        .WithOne()
+                        .HasForeignKey("SocialTelemetry.Domain.Interactions.Chat", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Interaction");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Interactions.ChatSummary", b =>
+                {
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Chat", "Chat")
+                        .WithOne()
+                        .HasForeignKey("SocialTelemetry.Domain.Interactions.ChatSummary", "ChatId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Chat");
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.Interaction", b =>

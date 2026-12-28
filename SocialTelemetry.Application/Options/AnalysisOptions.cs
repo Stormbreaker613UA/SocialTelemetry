@@ -5,6 +5,9 @@ namespace SocialTelemetry.Application.Options;
 public sealed class AnalysisOptions
 {
     [Range(1, 100)] public int HistoryPageSize { get; set; } = 20;
+    [Range(1, 32_000)] public int ChatSummaryCharacters { get; set; } = 4_000;
+    [Range(1, 100)] public int ChatRecentMessages { get; set; } = 2;
+    [Range(1, 100)] public int ChatCompactionPercent { get; set; } = 85;
     [Range(1, 32_000)] public int FollowUpReplyCharacters { get; set; } = 8_000;
     [Range(1, 2_000)] public int OutcomeSummaryCharacters { get; set; } = 500;
     [Range(1, 32_000)] public int OutcomeConclusionsCharacters { get; set; } = 8_000;
@@ -29,7 +32,7 @@ public sealed class AnalysisOptions
     [Range(1, 8_000)] public int InferenceValueCharacters { get; set; } = 2_000;
 
     public bool HasConsistentLimits() => TotalImageBytes >= ImageBytes && ImageCount <= EvidenceCount &&
-        new[] { TextEvidenceCharacters, QuestionCharacters, FollowUpReplyCharacters, OutcomeSummaryCharacters,
+        new[] { TextEvidenceCharacters, QuestionCharacters, FollowUpReplyCharacters, ChatSummaryCharacters, OutcomeSummaryCharacters,
             OutcomeConclusionsCharacters, InteractionTitleCharacters,
             InteractionDescriptionCharacters, UserThoughtsCharacters, ProfileFieldCharacters,
             FactValueCharacters, FactSourceCharacters, InferenceValueCharacters }

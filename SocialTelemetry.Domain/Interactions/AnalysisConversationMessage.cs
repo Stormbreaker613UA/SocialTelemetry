@@ -16,6 +16,6 @@ public sealed class AnalysisConversationMessage
     public int? OutputTokens { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 
-    public Interaction Interaction { get; set; } = null!;
+    public Chat Chat { get; set; } = null!;
     public InteractionAnalysis? InteractionAnalysis { get; set; }
 }

@@ -328,7 +328,7 @@ public abstract class JournalApplicationTestsContract<TFixture>(TFixture fixture
         }
         else if (mutation == "message")
         {
-            var message = await context.AnalysisConversationMessages.SingleAsync(row => row.Id == messageId && row.Interaction.UserProfileId == owner, Cancellation);
+            var message = await context.AnalysisConversationMessages.SingleAsync(row => row.Id == messageId && row.Chat.Interaction.UserProfileId == owner, Cancellation);
             message.Content = "Unsaved"; pending = context.Entry(message);
         }
         else

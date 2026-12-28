@@ -45,6 +45,7 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
             var interaction = Guid.NewGuid();
             var analysis = Guid.NewGuid();
             var message = Guid.NewGuid();
+            var question = Guid.NewGuid();
             var reply = Guid.NewGuid();
             var second = Guid.NewGuid();
             await using (var previous = new AppDbContext(options.Options))
@@ -72,7 +73,8 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
                 var retry = sqlite ? "20261220231315_ChatRetry" : "20261220231311_ChatRetry";
                 var outcome = sqlite ? "20261221014916_InteractionOutcome" : "20261221014912_InteractionOutcome";
                 var usage = sqlite ? "20261227170213_ChatTokenUsage" : "20261227170210_ChatTokenUsage";
-                Assert.Equal(new[] { provenance, chat, retry, outcome, usage },
+                var compaction = sqlite ? "20261227230939_ChatCompaction" : "20261227230937_ChatCompaction";
+                Assert.Equal(new[] { provenance, chat, retry, outcome, usage, compaction },
                     await previous.Database.GetPendingMigrationsAsync(Cancellation));
                 await previous.GetService<IMigrator>().MigrateAsync(provenance, Cancellation);
                 var later = new InteractionAnalysis { Id = second, InteractionId = interaction, Summary = "Later" };
@@ -81,6 +83,15 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
                 await previous.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO "AnalysisConversationMessages" ("Id", "InteractionAnalysisId", "Role", "Content", "CreatedAt", "Provider", "Model")
                     VALUES ({reply}, {second}, {"assistant"}, {"Later reply"}, {timestamp}, {"provider"}, {"model"})
+                    """, Cancellation);
+                await previous.GetService<IMigrator>().MigrateAsync(usage, Cancellation);
+                await previous.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "AnalysisConversationMessages" ("Id", "InteractionId", "Role", "Content", "CreatedAt", "SelectedAttachmentIdsJson")
+                    VALUES ({question}, {interaction}, 'user', 'Question', {timestamp}, '[]')
+                    """, Cancellation);
+                await previous.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "AnalysisConversationMessages" SET "ReplyToMessageId" = {question}, "InputTokens" = 7, "OutputTokens" = 0
+                    WHERE "Id" = {reply}
                     """, Cancellation);
             }
 
@@ -95,18 +106,21 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
             Assert.Null(retainedInteraction.OutcomeConclusions);
             Assert.Null(retainedInteraction.OutcomeSavedAt);
             Assert.Null(retainedInteraction.OutcomeVersion);
+            Assert.Equal(interaction, (await upgraded.Chats.SingleAsync(Cancellation)).Id);
+            Assert.Empty(await upgraded.ChatSummaries.ToListAsync(Cancellation));
             var history = await upgraded.AnalysisConversationMessages.OrderBy(row => row.CreatedAt).ThenBy(row => row.Id).ToListAsync(Cancellation);
-            Assert.Equal(2, history.Count);
+            Assert.Equal(3, history.Count);
             Assert.All(history, row =>
             {
                 Assert.Equal(interaction, row.InteractionId);
-                Assert.Null(row.ReplyToMessageId);
-                Assert.Null(row.SelectedAttachmentIdsJson);
                 Assert.Null(row.LastFailureCode);
-                Assert.Null(row.InputTokens);
-                Assert.Null(row.OutputTokens);
             });
             var newer = history.Single(row => row.Id == reply);
+            Assert.Equal("[]", history.Single(row => row.Id == question).SelectedAttachmentIdsJson);
+            Assert.Equal(question, newer.ReplyToMessageId);
+            Assert.Null(newer.SelectedAttachmentIdsJson);
+            Assert.Equal(7, newer.InputTokens);
+            Assert.Equal(0, newer.OutputTokens);
             Assert.Equal(second, newer.InteractionAnalysisId);
             Assert.Equal("provider", newer.Provider);
             Assert.Equal("model", newer.Model);
@@ -116,6 +130,10 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
             Assert.Equal(analysis, retained.InteractionAnalysisId);
             Assert.Equal("Existing reply", retained.Content);
             Assert.Equal("assistant", retained.Role);
+            Assert.Null(retained.ReplyToMessageId);
+            Assert.Null(retained.SelectedAttachmentIdsJson);
+            Assert.Null(retained.InputTokens);
+            Assert.Null(retained.OutputTokens);
             Assert.Equal(DateTimeOffset.UnixEpoch, retained.CreatedAt);
             Assert.Null(retained.Model);
             Assert.Null(retained.Provider);

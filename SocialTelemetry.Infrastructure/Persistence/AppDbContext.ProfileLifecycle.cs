@@ -89,7 +89,7 @@ public sealed partial class AppDbContext
             membership.Group.UserProfileId != membership.Person.UserProfileId, cancellationToken);
         var foreignMessage = await AnalysisConversationMessages.AnyAsync(message => message.InteractionAnalysis != null &&
             message.InteractionId != message.InteractionAnalysis.InteractionId &&
-            (message.Interaction.UserProfileId == owner || message.InteractionAnalysis.Interaction.UserProfileId == owner), cancellationToken);
+            (message.Chat.Interaction.UserProfileId == owner || message.InteractionAnalysis.Interaction.UserProfileId == owner), cancellationToken);
         if (foreignParticipant || foreignInference || foreignSuggestion || foreignMembership || foreignMessage) throw new ConflictException();
     }
 }

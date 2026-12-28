@@ -33,9 +33,31 @@ public sealed class AnalysisConversationMessageConfiguration : IEntityTypeConfig
             .HasForeignKey<AnalysisConversationMessage>(message => message.ReplyToMessageId)
             .OnDelete(DeleteBehavior.NoAction);
         builder.Property(message => message.LastFailureCode).HasMaxLength(64);
-        builder.HasOne(message => message.Interaction)
+        builder.Property(message => message.InteractionId).HasColumnName("ChatId");
+        builder.HasOne(message => message.Chat)
             .WithMany()
             .HasForeignKey(message => message.InteractionId)
             .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class ChatConfiguration : IEntityTypeConfiguration<Chat>, IEntityTypeConfiguration<ChatSummary>
+{
+    public void Configure(EntityTypeBuilder<Chat> builder)
+    {
+        builder.Property(chat => chat.Id).ValueGeneratedNever();
+        builder.HasOne(chat => chat.Interaction).WithOne().HasForeignKey<Chat>(chat => chat.Id)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+
+    public void Configure(EntityTypeBuilder<ChatSummary> builder)
+    {
+        builder.HasKey(summary => summary.ChatId);
+        builder.Property(summary => summary.ChatId).ValueGeneratedNever();
+        builder.HasOne(summary => summary.Chat).WithOne().HasForeignKey<ChatSummary>(summary => summary.ChatId)
+            .OnDelete(DeleteBehavior.Cascade);
+        builder.Property(summary => summary.Version).IsConcurrencyToken();
+        builder.Property(summary => summary.Provider).HasMaxLength(200);
+        builder.Property(summary => summary.Model).HasMaxLength(200);
     }
 }

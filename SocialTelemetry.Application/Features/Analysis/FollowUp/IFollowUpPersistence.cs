@@ -12,7 +12,7 @@ public sealed record Delivery(Turn Turn, bool Replayed);
 public sealed record QuestionInput(string Content, string Selection);
 public sealed record SavedQuestion(Message Question, string Selection, Message? Reply);
 public sealed record ConversationContext(string Input, Guid? AnalysisId, DateTimeOffset? LastMessageAt,
-    IReadOnlyList<AiImageInput> Images);
+    IReadOnlyList<AiImageInput> Images, Guid? SummaryVersion, Message? LastReply);
 
 public interface IFollowUpPersistence
 {

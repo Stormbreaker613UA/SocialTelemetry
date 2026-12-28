@@ -15,8 +15,29 @@ public sealed partial class AppDbContext
                 attachment.Id == attachmentId && attachment.InteractionId == interaction.Id))
             .Select(interaction => interaction.UserProfileId).ToListAsync(token)).ToHashSet(), cancellationToken);
 
-    private Task LockJournalChangesAsync(EntityEntry[] changes, CancellationToken cancellationToken) =>
-        LockResolvedProfilesAsync(token => ResolveJournalProfilesAsync(changes, token), cancellationToken);
+    private async Task LockJournalChangesAsync(EntityEntry[] changes, CancellationToken cancellationToken)
+    {
+        await LockResolvedProfilesAsync(token => ResolveJournalProfilesAsync(changes, token), cancellationToken);
+        // Invalidate derived memory in the same transaction. Normal chronological appends keep it.
+        foreach (var change in changes)
+        {
+            if (change.Entity is not AnalysisConversationMessage message) continue;
+            if (change.State == EntityState.Added)
+            {
+                await ChatSummaries.Where(summary => summary.ChatId == message.InteractionId &&
+                    (summary.ThroughCreatedAt > message.CreatedAt ||
+                     summary.ThroughCreatedAt == message.CreatedAt && summary.ThroughMessageId.CompareTo(message.Id) >= 0))
+                    .ExecuteDeleteAsync(cancellationToken);
+                continue;
+            }
+
+            // A reply being removed or relinked can reopen an earlier covered question.
+            var destination = change.Property(nameof(message.InteractionId)).IsModified ? message.InteractionId : (Guid?)null;
+            await ChatSummaries.Where(summary => summary.ChatId == destination ||
+                AnalysisConversationMessages.Any(row => row.Id == message.Id && row.InteractionId == summary.ChatId))
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+    }
 
     internal async Task LockInteractionDeletionAsync(Interaction interaction, CancellationToken cancellationToken)
     {
@@ -122,6 +143,12 @@ public sealed partial class AppDbContext
                     analysisIds.Add(analysis.Id);
                     AddScopeValues(entry, nameof(InteractionAnalysis.InteractionId), interactionIds);
                     if (entry.State == EntityState.Deleted) deletedAnalyses.Add(analysis.Id);
+                    break;
+                case Chat chat:
+                    interactionIds.Add(chat.Id);
+                    break;
+                case ChatSummary summary:
+                    interactionIds.Add(summary.ChatId);
                     break;
                 case AnalysisConversationMessage:
                     AddScopeValues(entry, nameof(AnalysisConversationMessage.InteractionId), interactionIds);
