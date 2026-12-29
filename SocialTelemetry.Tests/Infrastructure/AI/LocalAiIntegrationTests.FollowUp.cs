@@ -830,7 +830,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
             inner.ReadNewestAsync(owner, target, offset, take, characterLimit, token, excludeQuestion);
 
         public Task<SavedQuestion> PrepareAsync(Guid owner, ChatTarget target, Guid messageId, QuestionInput? input,
-            Func<CancellationToken, Task> validate, CancellationToken token) =>
+            Func<Guid, CancellationToken, Task> validate, CancellationToken token) =>
             inner.PrepareAsync(owner, target, messageId, input, validate, token);
 
         public Task RecordFailureAsync(Guid owner, Message question, AiFailure failure, CancellationToken token) =>

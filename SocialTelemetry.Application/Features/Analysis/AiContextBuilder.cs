@@ -112,12 +112,13 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
     }
 
     internal async Task<(IReadOnlyList<AnalysisEvidence> Evidence, IReadOnlyList<AiImageInput> Images)> LoadEvidenceAsync(
-        Guid owner, Guid interactionId, IReadOnlyList<Guid>? selectedIds, CancellationToken cancellationToken)
+        Guid owner, Guid parentId, IReadOnlyList<Guid>? selectedIds, CancellationToken cancellationToken, Guid? personId = null)
     {
         using var operation = SocialTelemetryTelemetry.Start("analysis.load_evidence", cancellationToken);
         if (selectedIds is not null && (selectedIds.Count > limits.EvidenceCount || selectedIds.Distinct().Count() != selectedIds.Count))
             throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
-        var attachments = RequireRead(await query.AttachmentsAsync(owner, interactionId, selectedIds, limits, cancellationToken));
+        if (personId.HasValue && selectedIds is null) throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
+        var attachments = RequireRead(await query.AttachmentsAsync(owner, parentId, selectedIds, limits, cancellationToken, personId));
         if (attachments.Count > limits.EvidenceCount) throw new AiProviderException(AiFailure.EvidenceLimitExceeded);
         if (selectedIds is not null && attachments.Count != selectedIds.Count) throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
         var evidence = new List<AnalysisEvidence>();
@@ -126,6 +127,8 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
         foreach (var attachment in attachments)
         {
             if (attachment.Status != AttachmentStatus.Ready) throw new AiProviderException(AiFailure.EvidenceNotReady);
+            if (personId.HasValue && attachment.Type is not (AttachmentType.Image or AttachmentType.Screenshot))
+                throw new AiProviderException(AiFailure.UnsupportedEvidence);
             if (attachment.Type == AttachmentType.Text)
             {
                 if (string.IsNullOrWhiteSpace(attachment.TextContent)) throw new AiProviderException(AiFailure.UnsupportedEvidence);
@@ -156,7 +159,7 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
                 totalBytes += count;
             }
             var bytes = buffer.ToArray();
-            if (!HasImageSignature(bytes, mimeType)) throw new AiProviderException(AiFailure.UnsupportedEvidence);
+            if (!ImageSignature.Matches(bytes, mimeType)) throw new AiProviderException(AiFailure.UnsupportedEvidence);
             images.Add(new AiImageInput(attachment.Id, mimeType, bytes));
             evidence.Add(new AnalysisEvidence(attachment.Id, attachment.Type, [], mimeType, Convert.ToHexString(SHA256.HashData(bytes))));
         }
@@ -209,14 +212,6 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
 
     private static T RequireRead<T>(BoundedContextRead<T> read) where T : class =>
         CheckRead(read) ?? throw new InvalidOperationException("A bounded context read returned no value.");
-
-    private static bool HasImageSignature(byte[] bytes, string mimeType) => mimeType switch
-    {
-        "image/png" => bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }),
-        "image/jpeg" => bytes.Length >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255,
-        "image/webp" => bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8),
-        _ => false
-    };
 
     private static void CheckText(string? text, int limit)
     {

@@ -13,6 +13,38 @@ public sealed class AttachmentPersistence(
     // Retain the existing technical event category across the physical relocation.
     private readonly ILogger logger = loggerFactory.CreateLogger("SocialTelemetry.Api.Features.Interactions.AddAttachment.Endpoint");
 
+    public Task<bool> PersonExistsAsync(Guid ownerId, Guid personId, CancellationToken cancellationToken) =>
+        database.People.AnyAsync(person => person.Id == personId && person.UserProfileId == ownerId, cancellationToken);
+
+    public async Task AddPendingPersonImageAsync(Guid ownerId, Guid personId, InteractionAttachment attachment,
+        CancellationToken cancellationToken)
+    {
+        if (!database.ChangeTracker.AutoDetectChangesEnabled) throw new ConflictException();
+        database.RequireCleanLifecycleScope();
+        await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize lazy chat creation with the first question.
+        await database.LockAnalysisContextAsync(ownerId, cancellationToken);
+        if (!await PersonExistsAsync(ownerId, personId, cancellationToken)) throw new NotFoundException();
+        var chatId = await database.Chats.Where(chat => chat.PersonId == personId)
+            .Select(chat => (Guid?)chat.Id).SingleOrDefaultAsync(cancellationToken);
+        database.RequireCleanLifecycleScope();
+        var created = chatId.HasValue ? null : new Chat { Id = Guid.NewGuid(), PersonId = personId };
+        attachment.ChatId = chatId ?? created!.Id;
+        if (created is not null) database.Add(created);
+        database.InteractionAttachments.Add(attachment);
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            database.Entry(attachment).State = EntityState.Detached;
+            if (created is not null) database.Entry(created).State = EntityState.Detached;
+            throw;
+        }
+    }
+
     public Task<bool> InteractionExistsAsync(Guid ownerId, Guid interactionId, CancellationToken cancellationToken) =>
         database.Interactions.AsNoTracking().AnyAsync(interaction =>
             interaction.UserProfileId == ownerId && interaction.Id == interactionId, cancellationToken);
@@ -33,7 +65,7 @@ public sealed class AttachmentPersistence(
     public async Task CompletePendingAttachmentAsync(Guid ownerId, InteractionAttachment attachment, CancellationToken cancellationToken)
     {
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
-        await database.LockAttachmentAnalysisContextAsync(attachment.Id, attachment.InteractionId ?? throw new NotFoundException(), cancellationToken);
+        await LockUploadAsync(ownerId, attachment, cancellationToken);
         var status = await OwnedUpload(ownerId, attachment).AsNoTracking()
             .Select(existing => (AttachmentStatus?)existing.Status).SingleOrDefaultAsync(cancellationToken);
         if (status is not (AttachmentStatus.Pending or AttachmentStatus.Ready))
@@ -79,7 +111,7 @@ public sealed class AttachmentPersistence(
         try
         {
             await using var transaction = await database.Database.BeginTransactionAsync(CancellationToken.None);
-            await database.LockAttachmentAnalysisContextAsync(attachment.Id, attachment.InteractionId ?? throw new NotFoundException(), CancellationToken.None);
+            await LockUploadAsync(ownerId, attachment, CancellationToken.None);
             var unfinished = OwnedUpload(ownerId, attachment)
                 .Where(existing => existing.Status == AttachmentStatus.Pending || existing.Status == AttachmentStatus.Deleting);
             if (await database.InteractionAttachments.AnyAsync(existing => existing.Id == attachment.Id, CancellationToken.None) &&
@@ -98,7 +130,7 @@ public sealed class AttachmentPersistence(
         try
         {
             await using var transaction = await database.Database.BeginTransactionAsync(CancellationToken.None);
-            await database.LockAttachmentAnalysisContextAsync(attachment.Id, attachment.InteractionId ?? throw new NotFoundException(), CancellationToken.None);
+            await LockUploadAsync(ownerId, attachment, CancellationToken.None);
             var deleting = OwnedUpload(ownerId, attachment).Where(existing => existing.Status == AttachmentStatus.Deleting);
             if (await database.InteractionAttachments.AnyAsync(existing => existing.Id == attachment.Id, CancellationToken.None) &&
                 !await deleting.AnyAsync(CancellationToken.None)) return;
@@ -114,8 +146,18 @@ public sealed class AttachmentPersistence(
         }
     }
 
+    private Task LockUploadAsync(Guid ownerId, InteractionAttachment attachment, CancellationToken token) =>
+        attachment.InteractionId is Guid interactionId
+            ? database.LockAttachmentAnalysisContextAsync(attachment.Id, interactionId, token)
+            : database.LockAnalysisContextAsync(ownerId, token);
+
     private IQueryable<InteractionAttachment> OwnedUpload(Guid ownerId, InteractionAttachment attachment) =>
         database.InteractionAttachments.Where(existing => existing.Id == attachment.Id &&
-            existing.InteractionId == attachment.InteractionId && existing.Interaction!.UserProfileId == ownerId &&
-            existing.StorageKey == attachment.StorageKey && existing.Type == attachment.Type && existing.MimeType == attachment.MimeType);
+                                                          existing.InteractionId == attachment.InteractionId &&
+                                                          existing.ChatId == attachment.ChatId &&
+                                                          (existing.Interaction!.UserProfileId == ownerId ||
+                                                           existing.Chat!.Person!.UserProfileId == ownerId) &&
+                                                          existing.StorageKey == attachment.StorageKey &&
+                                                          existing.Type == attachment.Type &&
+                                                          existing.MimeType == attachment.MimeType);
 }

@@ -270,7 +270,7 @@ public static class InfrastructureRegistration
         services.AddScoped(services => new SocialTelemetry.Application.Features.Interactions.AddAttachment.Scenario(
             services.GetRequiredService<SocialTelemetry.Application.Features.Interactions.IAttachmentPersistence>(),
             services.GetRequiredService<LocalProfileOperation>(), services.GetRequiredService<IAttachmentStorage>(),
-            services.GetRequiredService<IOptions<UploadOptions>>().Value));
+            services.GetRequiredService<IOptions<UploadOptions>>().Value, services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
         services.AddScoped(services => new SocialTelemetry.Application.Features.Interactions.PutTranscript.Scenario(
             services.GetRequiredService<SocialTelemetry.Application.Features.Interactions.ITranscriptPersistence>(),
             services.GetRequiredService<LocalProfileOperation>(), services.GetRequiredService<IAttachmentStorage>(),

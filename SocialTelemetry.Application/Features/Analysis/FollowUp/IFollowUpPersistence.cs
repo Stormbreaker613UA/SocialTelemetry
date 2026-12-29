@@ -16,14 +16,15 @@ public sealed record Message(Guid Id, Guid? InteractionId, Guid? AnalysisId, str
     string? Provider, string? Model, Guid? ReplyToMessageId = null, bool CanRetry = false, string? LastFailureCode = null,
     int? InputTokens = null, int? OutputTokens = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PersonId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? ReferencedInteractionIds = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? ReferencedInteractionIds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? AttachmentIds = null)
 {
     public ChatTarget Target() => PersonId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(InteractionId!.Value);
 }
 
 public sealed record Turn(Message Question, Message Reply);
 public sealed record Delivery(Turn Turn, bool Replayed);
-public sealed record QuestionInput(string Content, string Selection);
+public sealed record QuestionInput(string Content, string Selection, string? PersonAttachmentIdsJson = null);
 public sealed record SavedQuestion(Guid ChatId, Message Question, string Selection, Message? Reply);
 public sealed record ConversationContext(string Input, Guid? AnalysisId, DateTimeOffset? LastMessageAt,
     IReadOnlyList<AiImageInput> Images, Guid? SummaryVersion, Message? LastReply, Guid[]? SuppliedInteractions = null);
@@ -34,7 +35,7 @@ public interface IFollowUpPersistence
         int characterLimit, CancellationToken cancellationToken, Guid? excludeQuestion = null);
 
     Task<SavedQuestion> PrepareAsync(Guid owner, ChatTarget target, Guid messageId, QuestionInput? input,
-        Func<CancellationToken, Task> validateEvidence, CancellationToken cancellationToken);
+        Func<Guid, CancellationToken, Task> validateEvidence, CancellationToken cancellationToken);
 
     Task RecordFailureAsync(Guid owner, Message question, AiFailure failure, CancellationToken cancellationToken);
 

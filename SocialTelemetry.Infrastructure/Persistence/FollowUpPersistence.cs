@@ -40,14 +40,15 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             row.CreatedAt, row.Provider, row.Model, row.ReplyToMessageId,
             row.Role == "user" && (row.SelectedAttachmentIdsJson != null || row.ReferencedInteractionIdsJson != null) &&
                 !database.AnalysisConversationMessages.Any(answer => answer.ReplyToMessageId == row.Id && answer.ChatId == row.ChatId),
-            row.LastFailureCode, row.InputTokens, row.OutputTokens, target.PersonId, References(row.ReferencedInteractionIdsJson)))
+            row.LastFailureCode, row.InputTokens, row.OutputTokens, target.PersonId, References(row.ReferencedInteractionIdsJson),
+            target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null))
             .ToListAsync(cancellationToken);
         if (rows.Count == 0 && !await ExistsAsync(owner, target, cancellationToken)) throw new NotFoundException();
         return rows;
     }
 
     public async Task<SavedQuestion> PrepareAsync(Guid owner, ChatTarget target, Guid messageId, QuestionInput? input,
-        Func<CancellationToken, Task> validateEvidence, CancellationToken cancellationToken)
+        Func<Guid, CancellationToken, Task> validateEvidence, CancellationToken cancellationToken)
     {
         RequireCleanContext();
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
@@ -59,14 +60,15 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         var existing = await FindAsync(owner, target, messageId, cancellationToken);
         if (existing is not null)
         {
-            if (input is not null && (input.Content != existing.Question.Content || input.Selection != existing.Selection))
+            if (input is not null && (input.Content != existing.Question.Content || input.Selection != existing.Selection ||
+                !(existing.Question.AttachmentIds ?? []).SequenceEqual(References(input.PersonAttachmentIdsJson) ?? [])))
                 throw new ConflictException();
             await transaction.CommitAsync(cancellationToken);
             return existing;
         }
         if (input is null) throw new NotFoundException();
-        await validateEvidence(cancellationToken);
         var chatId = chat?.Id ?? Guid.NewGuid();
+        await validateEvidence(chatId, cancellationToken);
         var analysis = target.IsPerson ? null : await database.InteractionAnalyses.Where(row => row.InteractionId == target.Id)
             .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
             .Select(row => (Guid?)row.Id).FirstOrDefaultAsync(cancellationToken);
@@ -76,9 +78,10 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         var time = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
         if (previous >= time) time = previous.Value.AddMicroseconds(1);
         var question = new Message(messageId, target.InteractionId, analysis, "user", input.Content, time, null, null, CanRetry: true,
-            PersonId: target.PersonId, ReferencedInteractionIds: target.IsPerson ? References(input.Selection) : null);
+            PersonId: target.PersonId, ReferencedInteractionIds: target.IsPerson ? References(input.Selection) : null,
+            AttachmentIds: References(input.PersonAttachmentIdsJson));
         var entity = ToEntity(question, chatId);
-        if (!target.IsPerson) entity.SelectedAttachmentIdsJson = input.Selection;
+        entity.SelectedAttachmentIdsJson = target.IsPerson ? input.PersonAttachmentIdsJson : input.Selection;
         RequireCleanContext();
         var newChat = chat is null ? new Chat { Id = chatId, PersonId = target.Id } : null;
         if (newChat is not null) entity.Chat = newChat;
@@ -119,7 +122,8 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         new(row.Id, target.InteractionId, row.InteractionAnalysisId, row.Role, row.Content, row.CreatedAt, row.Provider,
             row.Model, row.ReplyToMessageId, LastFailureCode: row.LastFailureCode,
             InputTokens: row.InputTokens, OutputTokens: row.OutputTokens, PersonId: target.PersonId,
-            ReferencedInteractionIds: References(row.ReferencedInteractionIdsJson));
+            ReferencedInteractionIds: References(row.ReferencedInteractionIdsJson),
+            AttachmentIds: target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null);
 
     private static Guid[]? References(string? json) => json is null ? null : JsonSerializer.Deserialize<Guid[]>(json);
 
@@ -159,7 +163,8 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             await database.LockAnalysisContextAsync(owner, cancellationToken);
             var current = await FindAsync(owner, question.Question.Target(), question.Question.Id, cancellationToken)
                 ?? throw new NotFoundException();
-            if (current.ChatId != question.ChatId || current.Selection != question.Selection || current.Question.Content != question.Question.Content)
+            if (current.ChatId != question.ChatId || current.Selection != question.Selection || current.Question.Content != question.Question.Content ||
+                !(current.Question.AttachmentIds ?? []).SequenceEqual(question.Question.AttachmentIds ?? []))
                 throw new AiProviderException(AiFailure.StaleContext);
             if (current.Reply is not null)
             {

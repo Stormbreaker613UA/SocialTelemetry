@@ -7,42 +7,54 @@ using SocialTelemetry.Domain.Interactions;
 namespace SocialTelemetry.Application.Features.Interactions.AddAttachment;
 
 public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOperation operation,
-    IAttachmentStorage storage, UploadOptions options)
+    IAttachmentStorage storage, UploadOptions options, AnalysisOptions analysis)
 {
-    public async Task<InteractionAttachment> ExecuteAsync(Input request, CancellationToken cancellationToken)
+    public Task<InteractionAttachment> ExecuteAsync(Input request, CancellationToken cancellationToken) =>
+        UploadAsync(request.InteractionId, null, request.Type, request.TextContent, request.File, cancellationToken);
+
+    public Task<InteractionAttachment> UploadPersonImageAsync(Guid personId, AttachmentType type, UploadFile? file,
+        CancellationToken cancellationToken) => UploadAsync(null, personId, type, null, file, cancellationToken);
+
+    private async Task<InteractionAttachment> UploadAsync(Guid? interactionId, Guid? personId, AttachmentType type,
+        string? textContent, UploadFile? upload, CancellationToken cancellationToken)
     {
         var ownerId = operation.RequireOwner();
         using var admission = await operation.EnterAsync(cancellationToken);
         cancellationToken = admission.CancellationToken;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Lifetime);
         cancellationToken = lifetime.Token;
-        if (!Enum.IsDefined(request.Type))
+        if (!Enum.IsDefined(type) || personId.HasValue && type is not (AttachmentType.Image or AttachmentType.Screenshot))
             throw new FeatureValidationException("Attachment type is not supported.");
-        if (request.Type == AttachmentType.Text)
+        if (type == AttachmentType.Text)
         {
-            if (request.File is not null || string.IsNullOrWhiteSpace(request.TextContent))
+            if (upload is not null || string.IsNullOrWhiteSpace(textContent))
                 throw new FeatureValidationException("Text attachments require TextContent and cannot include a file.");
         }
-        else if (request.File is null || request.File.Length == 0 || request.TextContent is not null)
+        else if (upload is null || upload.Length == 0 || textContent is not null)
             throw new FeatureValidationException("File attachments require a non-empty file and cannot include TextContent.");
-        if (request.File?.Length > options.AttachmentMaxBytes)
+        var maximum = personId.HasValue ? Math.Min(options.AttachmentMaxBytes, analysis.ImageBytes) : options.AttachmentMaxBytes;
+        if (upload?.Length > maximum)
             throw new FeatureValidationException("Attachment files exceed the configured upload limit.");
 
-        if (!await persistence.InteractionExistsAsync(ownerId, request.InteractionId, cancellationToken))
-            throw new NotFoundException();
+        var exists = personId is Guid person
+            ? await persistence.PersonExistsAsync(ownerId, person, cancellationToken)
+            : await persistence.InteractionExistsAsync(ownerId, interactionId!.Value, cancellationToken);
+        if (!exists) throw new NotFoundException();
         var attachment = new InteractionAttachment
         {
             Id = Guid.NewGuid(),
-            InteractionId = request.InteractionId,
-            Type = request.Type,
-            Status = request.Type == AttachmentType.Text ? AttachmentStatus.Ready : AttachmentStatus.Pending,
-            TextContent = request.Type == AttachmentType.Text ? request.TextContent?.Trim() : null,
+            InteractionId = interactionId,
+            Type = type,
+            Status = type == AttachmentType.Text ? AttachmentStatus.Ready : AttachmentStatus.Pending,
+            TextContent = type == AttachmentType.Text ? textContent?.Trim() : null,
             CreatedAt = DateTimeOffset.UtcNow
         };
-        if (request.File is { } file)
+        if (upload is { } file)
         {
             await using var content = file.OpenRead();
-            using var buffer = await ReadBoundedAsync(content, cancellationToken);
+            using var buffer = await ReadBoundedAsync(content, maximum, cancellationToken);
+            if (personId.HasValue && !ImageSignature.Matches(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), file.MimeType?.ToLowerInvariant()))
+                throw new FeatureValidationException("Expected a PNG, JPEG or WebP image with matching content type.");
             attachment.StorageKey = await storage.SaveAsync(buffer, file.FileName, file.MimeType, cancellationToken);
             attachment.MimeType = file.MimeType;
         }
@@ -55,6 +67,8 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
                 using var successfulMutation = await operation.EnterAsync(cancellationToken, userMutation: true);
                 await persistence.AddPendingAttachmentAsync(attachment, successfulMutation.CancellationToken);
             }
+            else if (personId is Guid contact)
+                await persistence.AddPendingPersonImageAsync(ownerId, contact, attachment, cancellationToken);
             else await persistence.AddPendingAttachmentAsync(attachment, cancellationToken);
             if (attachment.StorageKey is not null)
             {
@@ -73,7 +87,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         return attachment;
     }
 
-    private async Task<MemoryStream> ReadBoundedAsync(Stream content, CancellationToken cancellationToken)
+    private static async Task<MemoryStream> ReadBoundedAsync(Stream content, int maximum, CancellationToken cancellationToken)
     {
         var buffer = new MemoryStream();
         try
@@ -82,7 +96,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
             int count;
             while ((count = await content.ReadAsync(chunk.AsMemory(), cancellationToken)) > 0)
             {
-                if (buffer.Length + count > options.AttachmentMaxBytes)
+                if (buffer.Length + count > maximum)
                     throw new FeatureValidationException("Attachment files exceed the configured upload limit.");
                 await buffer.WriteAsync(chunk.AsMemory(0, count), cancellationToken);
             }

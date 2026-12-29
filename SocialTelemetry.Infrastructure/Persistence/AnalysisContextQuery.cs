@@ -138,11 +138,14 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
             inference.Confidence, inference.SourceInteractionId)).ToListAsync(cancellationToken));
     }
 
-    public async Task<BoundedContextRead<IReadOnlyList<InteractionAttachment>>> AttachmentsAsync(Guid owner, Guid interactionId,
-        IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken)
+    public async Task<BoundedContextRead<IReadOnlyList<InteractionAttachment>>> AttachmentsAsync(Guid owner, Guid parentId,
+        IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken, Guid? personId = null)
     {
-        var query = database.InteractionAttachments.AsNoTracking()
-            .Where(attachment => attachment.InteractionId == interactionId && attachment.Interaction!.UserProfileId == owner);
+        var query = database.InteractionAttachments.AsNoTracking();
+        query = personId.HasValue
+            ? query.Where(attachment => attachment.ChatId == parentId && attachment.Chat!.PersonId == personId &&
+                attachment.Chat.Person!.UserProfileId == owner)
+            : query.Where(attachment => attachment.InteractionId == parentId && attachment.Interaction!.UserProfileId == owner);
         query = selectedIds is null ? query.Where(attachment => attachment.Status == AttachmentStatus.Ready)
             : query.Where(attachment => selectedIds.Contains(attachment.Id));
         if (await query.AnyAsync(attachment => attachment.TextContent != null &&

@@ -219,10 +219,19 @@ public abstract class AttachmentReconciliationTestsContract<TFixture>(TFixture f
                 {
                     var destination = new Interaction { Id = Guid.NewGuid(), UserProfileId = selected.UserProfileId!.Value, Title = "Same-owner destination" };
                     other.Interactions.Add(destination);
+                    await other.SaveChangesAsync(cancellation);
                     row.InteractionId = destination.Id;
+                    await Assert.ThrowsAsync<ConflictException>(() => other.SaveChangesAsync(cancellation));
+                    // Simulate an external writer because normal saves now prohibit reparenting.
+                    Assert.Equal(1, await other.InteractionAttachments
+                        .Where(file => file.Id == original.Id && file.InteractionId == interactionId)
+                        .ExecuteUpdateAsync(update => update.SetProperty(file => file.InteractionId, destination.Id), cancellation));
                 }
-                else row.Status = AttachmentStatus.Deleting;
-                await other.SaveChangesAsync(cancellation);
+                else
+                {
+                    row.Status = AttachmentStatus.Deleting;
+                    await other.SaveChangesAsync(cancellation);
+                }
             }
             pause.Resume.TrySetResult();
             if (outcome == "success")

@@ -32,18 +32,19 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
         SendAsync(ChatTarget.Situation(interactionId), messageId, null, null, true, cancellationToken);
 
     public Task<Delivery> AskPersonAsync(Guid personId, Guid messageId, string? question,
-        IReadOnlyList<Guid>? interactionIds, CancellationToken token) =>
-        SendAsync(ChatTarget.Person(personId), messageId, question, interactionIds, false, token);
+        IReadOnlyList<Guid>? interactionIds, CancellationToken token, IReadOnlyList<Guid>? attachmentIds = null) =>
+        SendAsync(ChatTarget.Person(personId), messageId, question, interactionIds, false, token, attachmentIds);
 
     public Task<Delivery> RetryPersonAsync(Guid personId, Guid messageId, CancellationToken token) =>
         SendAsync(ChatTarget.Person(personId), messageId, null, null, true, token);
 
     private async Task<Delivery> SendAsync(ChatTarget target, Guid messageId, string? question,
-        IReadOnlyList<Guid>? selection, bool retry, CancellationToken cancellationToken)
+        IReadOnlyList<Guid>? selection, bool retry, CancellationToken cancellationToken, IReadOnlyList<Guid>? personAttachments = null)
     {
         var owner = operation.RequireOwner();
         var maximum = target.IsPerson ? limits.PreviousInteractions : limits.EvidenceCount;
         Guid[] ids = selection?.Take(maximum + 1).Order().ToArray() ?? [];
+        Guid[] images = personAttachments?.Take(limits.ImageCount + 1).Order().ToArray() ?? [];
         using var admission = await operation.EnterAsync(cancellationToken);
         var token = admission.CancellationToken;
         if (messageId == Guid.Empty) throw new InvalidInputException();
@@ -52,9 +53,11 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
         {
             if (string.IsNullOrWhiteSpace(question) || question.Length > limits.QuestionCharacters || question.Contains('\0'))
                 throw new InvalidInputException();
-            if (ids.Length > maximum || ids.Distinct().Count() != ids.Length)
+            if (ids.Length > maximum || ids.Distinct().Count() != ids.Length ||
+                images.Length > limits.ImageCount || images.Distinct().Count() != images.Length)
                 throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
-            input = new QuestionInput(question.Trim(), JsonSerializer.Serialize(ids));
+            input = new QuestionInput(question.Trim(), JsonSerializer.Serialize(ids),
+                images.Length == 0 ? null : JsonSerializer.Serialize(images));
         }
 
         using var trace = SocialTelemetryTelemetry.Start("chat.send", token);
@@ -63,8 +66,10 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
         SavedQuestion? saved = null;
         try
         {
-            saved = await persistence.PrepareAsync(owner, target, messageId, input, async checkToken =>
+            saved = await persistence.PrepareAsync(owner, target, messageId, input, async (chatId, checkToken) =>
             {
+                if (images.Length > 0)
+                    await contextBuilder.LoadEvidenceAsync(owner, chatId, images, checkToken, target.Id);
                 if (ids.Length == 0) return;
                 if (target.IsPerson)
                     Require(await context.AdvisorSituationsAsync(owner, target.Id, ids, limits, checkToken));
@@ -100,7 +105,7 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
             (question.PersonId.HasValue ? limits.PreviousInteractions : limits.EvidenceCount))
             throw new AiProviderException(AiFailure.EvidenceLimitExceeded);
         var original = await persistence.SnapshotAsync(
-            readToken => BuildAsync(owner, question, selectedIds, readToken), token);
+            readToken => BuildAsync(owner, saved, selectedIds, readToken), token);
         trace.Activity?.SetTag("chat.stage", "provider");
         var selected = await client.GetSelectedModelAsync(token);
         trace.Activity?.SetTag("ai.provider", selected.ProviderId);
@@ -108,7 +113,7 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
             throw new AiProviderException(AiFailure.CapabilityMissing);
         if (NearBudget(original, selected) && await compaction.CompactAsync(owner, question.Target(), selected, token))
             original = await persistence.SnapshotAsync(
-                readToken => BuildAsync(owner, question, selectedIds, readToken), token);
+                readToken => BuildAsync(owner, saved, selectedIds, readToken), token);
         await operation.RecordStartAsync(token);
         var instructions = question.PersonId.HasValue ? AdvisorInstructions : Instructions;
         var response = await client.GenerateTextAsync(new AiTextRequest(instructions, original.Input)
@@ -129,7 +134,7 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
         try
         {
             return await persistence.AppendAsync(owner, saved, reply,
-                checkToken => VerifyAsync(owner, question, selectedIds, original, checkToken),
+                checkToken => VerifyAsync(owner, saved, selectedIds, original, checkToken),
                 leaseToken => client.AcquireExecutionLeaseAsync(response, leaseToken), commit.Token);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && response.LifetimeCancellationToken.IsCancellationRequested)
@@ -149,13 +154,13 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
             (input + (long)output) * 100 >= window * (long)limits.ChatCompactionPercent;
     }
 
-    private async Task VerifyAsync(Guid owner, Message question, Guid[] selectedIds, ConversationContext original,
+    private async Task VerifyAsync(Guid owner, SavedQuestion saved, Guid[] selectedIds, ConversationContext original,
         CancellationToken cancellationToken)
     {
         ConversationContext current;
         try
         {
-            current = await BuildAsync(owner, question, selectedIds, cancellationToken);
+            current = await BuildAsync(owner, saved, selectedIds, cancellationToken);
         }
         catch (Exception exception) when (exception is NotFoundException or AiProviderException)
         {
@@ -167,11 +172,12 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
             throw new AiProviderException(AiFailure.StaleContext);
     }
 
-    private async Task<ConversationContext> BuildAsync(Guid owner, Message question, Guid[] selectedIds,
+    private async Task<ConversationContext> BuildAsync(Guid owner, SavedQuestion saved, Guid[] selectedIds,
         CancellationToken cancellationToken)
     {
+        var question = saved.Question;
         if (question.PersonId is Guid personId)
-            return await BuildAdvisorAsync(owner, personId, question, selectedIds, cancellationToken);
+            return await BuildAdvisorAsync(owner, personId, saved.ChatId, question, selectedIds, cancellationToken);
         var interactionId = question.InteractionId ?? throw new NotFoundException();
         var interaction = Require(await context.InteractionAsync(owner, interactionId, limits, cancellationToken));
         var latest = await analyses.ListAsync(owner, interactionId, 0, 1, cancellationToken) ?? throw new NotFoundException();

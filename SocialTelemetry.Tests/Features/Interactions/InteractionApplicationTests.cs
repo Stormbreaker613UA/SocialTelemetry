@@ -78,7 +78,7 @@ public abstract class InteractionApplicationTestsContract<TFixture>(TFixture fix
         var scenario = new AppInteractions.AddAttachment.Scenario(
             scope.ServiceProvider.GetRequiredService<IAttachmentPersistence>(),
             scope.ServiceProvider.GetRequiredService<LocalProfileOperation>(), storage,
-            new UploadOptions { AttachmentMaxBytes = 4 });
+            new UploadOptions { AttachmentMaxBytes = 4 }, new AnalysisOptions());
         var opens = 0;
         var file = new AppInteractions.AddAttachment.UploadFile(1, "synthetic.bin", "audio/test",
             () => { opens++; return new MemoryStream([1, 2, 3, 4, 5]); });
