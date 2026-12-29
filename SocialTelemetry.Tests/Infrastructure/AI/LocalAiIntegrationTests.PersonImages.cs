@@ -18,12 +18,13 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
     private static readonly byte[] AdvisorPng = [137, 80, 78, 71, 13, 10, 26, 10, 42];
 
     private static async Task<Guid> UploadPersonAsync(HttpClient client, Guid person,
-        AttachmentType type = AttachmentType.Image, byte[]? bytes = null, HttpStatusCode expected = HttpStatusCode.Created)
+        AttachmentType type = AttachmentType.Image, byte[]? bytes = null, HttpStatusCode expected = HttpStatusCode.Created,
+        string mimeType = "image/png")
     {
         using var form = new MultipartFormDataContent { { new StringContent(type.ToString()), "Type" } };
         var file = new ByteArrayContent(bytes ?? AdvisorPng);
-        file.Headers.ContentType = new("image/png");
-        form.Add(file, "File", "image.png");
+        file.Headers.ContentType = new(mimeType);
+        form.Add(file, "File", mimeType == "audio/wav" ? "clip.wav" : "image.png");
         using var response = await client.PostAsync($"/people/{person}/attachments", form, Cancellation);
         Assert.Equal(expected, response.StatusCode);
         if (expected != HttpStatusCode.Created) return Guid.Empty;

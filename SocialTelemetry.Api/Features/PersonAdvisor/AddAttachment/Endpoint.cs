@@ -39,7 +39,7 @@ public sealed class Endpoint(Scenario scenario, IOptions<UploadOptions> options)
         InteractionAttachment attachment;
         try
         {
-            attachment = await scenario.UploadPersonImageAsync(request.PersonId, request.Type, file, cancellationToken);
+            attachment = await scenario.UploadPersonFileAsync(request.PersonId, request.Type, file, cancellationToken);
         }
         catch (FeatureValidationException exception)
         {

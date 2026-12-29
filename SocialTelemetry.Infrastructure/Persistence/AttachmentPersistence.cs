@@ -16,7 +16,7 @@ public sealed class AttachmentPersistence(
     public Task<bool> PersonExistsAsync(Guid ownerId, Guid personId, CancellationToken cancellationToken) =>
         database.People.AnyAsync(person => person.Id == personId && person.UserProfileId == ownerId, cancellationToken);
 
-    public async Task AddPendingPersonImageAsync(Guid ownerId, Guid personId, InteractionAttachment attachment,
+    public async Task AddPendingPersonFileAsync(Guid ownerId, Guid personId, InteractionAttachment attachment,
         CancellationToken cancellationToken)
     {
         if (!database.ChangeTracker.AutoDetectChangesEnabled) throw new ConflictException();

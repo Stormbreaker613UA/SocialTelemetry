@@ -1,3 +1,4 @@
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using System.Security.Cryptography;
 using SocialTelemetry.Application.Contracts.Profiles;
 using SocialTelemetry.Application.Contracts.Storage;
@@ -10,9 +11,10 @@ namespace SocialTelemetry.Application.Features.Interactions.PutTranscript;
 public sealed class Scenario(ITranscriptPersistence persistence, LocalProfileOperation operation, IAttachmentStorage storage,
     TranscriptOptions options, UploadOptions uploadOptions)
 {
-    public async Task<TranscriptMutation> ExecuteAsync(Input request, CancellationToken cancellationToken)
+    public async Task<TranscriptMutation> ExecuteAsync(Input request, CancellationToken cancellationToken, Guid? personId = null)
     {
         var ownerId = operation.RequireOwner();
+        var target = personId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(request.InteractionId);
         using var admission = await operation.EnterAsync(cancellationToken, userMutation: true);
         cancellationToken = admission.CancellationToken;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Lifetime);
@@ -20,19 +22,19 @@ public sealed class Scenario(ITranscriptPersistence persistence, LocalProfileOpe
         if (request.CorrectedText is not null && (string.IsNullOrWhiteSpace(request.CorrectedText) ||
             request.CorrectedText.Length > options.TextCharacters))
             throw new FeatureValidationException("Transcript text must be non-empty and within the configured limit.");
-        var attachment = await persistence.LoadSourceAsync(ownerId, request.InteractionId, request.AttachmentId, cancellationToken);
+        var attachment = await persistence.LoadSourceAsync(ownerId, target, request.AttachmentId, cancellationToken);
         if (attachment.Type != AttachmentType.Audio)
             throw new FeatureValidationException("Transcripts require an Audio attachment.");
         if (attachment.Status != AttachmentStatus.Ready) throw new ConflictException();
         var sourceKey = attachment.StorageKey ?? throw new NotFoundException();
         // Immutable file reads finish before the short guarded database operation.
         var digest = await ReadDigestAsync(sourceKey, cancellationToken);
-        return await persistence.CommitTranscriptAsync(ownerId, request.InteractionId, request.AttachmentId, ValidateSource, Decide, cancellationToken);
+        return await persistence.CommitTranscriptAsync(ownerId, target, request.AttachmentId, ValidateSource, Decide, cancellationToken);
 
         void ValidateSource(TranscriptSource currentAttachment)
         {
             if (currentAttachment.Status != AttachmentStatus.Ready || currentAttachment.Type != AttachmentType.Audio ||
-                currentAttachment.StorageKey != sourceKey) throw new ConflictException();
+                currentAttachment.ChatId != attachment.ChatId || currentAttachment.StorageKey != sourceKey) throw new ConflictException();
         }
 
         TranscriptMutation Decide(AttachmentTranscript? transcript)

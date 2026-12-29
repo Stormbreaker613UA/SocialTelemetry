@@ -31,5 +31,5 @@ public interface IAnalysisContextQuery
     Task<BoundedContextRead<IReadOnlyList<AnalysisFact>>> FactsAsync(Guid owner, Guid personId, AnalysisOptions limits, CancellationToken cancellationToken);
     Task<BoundedContextRead<IReadOnlyList<AnalysisInference>>> InferencesAsync(Guid owner, Guid personId, Guid[] sourceIds, AnalysisOptions limits, CancellationToken cancellationToken);
     Task<BoundedContextRead<IReadOnlyList<InteractionAttachment>>> AttachmentsAsync(Guid owner, Guid parentId, IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken, Guid? personId = null);
-    Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid interactionId, int textLimit, CancellationToken cancellationToken);
+    Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid parentId, int textLimit, CancellationToken cancellationToken, Guid? personId = null);
 }

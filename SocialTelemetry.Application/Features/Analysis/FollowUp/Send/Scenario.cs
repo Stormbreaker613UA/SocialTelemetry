@@ -44,7 +44,7 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
         var owner = operation.RequireOwner();
         var maximum = target.IsPerson ? limits.PreviousInteractions : limits.EvidenceCount;
         Guid[] ids = selection?.Take(maximum + 1).Order().ToArray() ?? [];
-        Guid[] images = personAttachments?.Take(limits.ImageCount + 1).Order().ToArray() ?? [];
+        Guid[] files = personAttachments?.Take(limits.EvidenceCount + 1).Order().ToArray() ?? [];
         using var admission = await operation.EnterAsync(cancellationToken);
         var token = admission.CancellationToken;
         if (messageId == Guid.Empty) throw new InvalidInputException();
@@ -54,10 +54,10 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
             if (string.IsNullOrWhiteSpace(question) || question.Length > limits.QuestionCharacters || question.Contains('\0'))
                 throw new InvalidInputException();
             if (ids.Length > maximum || ids.Distinct().Count() != ids.Length ||
-                images.Length > limits.ImageCount || images.Distinct().Count() != images.Length)
+                files.Length > limits.EvidenceCount || files.Distinct().Count() != files.Length)
                 throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
             input = new QuestionInput(question.Trim(), JsonSerializer.Serialize(ids),
-                images.Length == 0 ? null : JsonSerializer.Serialize(images));
+                files.Length == 0 ? null : JsonSerializer.Serialize(files));
         }
 
         using var trace = SocialTelemetryTelemetry.Start("chat.send", token);
@@ -68,8 +68,8 @@ public sealed partial class Scenario(IFollowUpPersistence persistence, AiContext
         {
             saved = await persistence.PrepareAsync(owner, target, messageId, input, async (chatId, checkToken) =>
             {
-                if (images.Length > 0)
-                    await contextBuilder.LoadEvidenceAsync(owner, chatId, images, checkToken, target.Id);
+                if (files.Length > 0)
+                    await contextBuilder.LoadEvidenceAsync(owner, chatId, files, checkToken, target.Id);
                 if (ids.Length == 0) return;
                 if (target.IsPerson)
                     Require(await context.AdvisorSituationsAsync(owner, target.Id, ids, limits, checkToken));

@@ -1,5 +1,6 @@
 using SocialTelemetry.Application.Contracts.Profiles;
 using SocialTelemetry.Application.Contracts.Storage;
+using SocialTelemetry.Application.Contracts.Transcription;
 using SocialTelemetry.Application.Exceptions;
 using SocialTelemetry.Application.Options;
 using SocialTelemetry.Domain.Interactions;
@@ -12,7 +13,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
     public Task<InteractionAttachment> ExecuteAsync(Input request, CancellationToken cancellationToken) =>
         UploadAsync(request.InteractionId, null, request.Type, request.TextContent, request.File, cancellationToken);
 
-    public Task<InteractionAttachment> UploadPersonImageAsync(Guid personId, AttachmentType type, UploadFile? file,
+    public Task<InteractionAttachment> UploadPersonFileAsync(Guid personId, AttachmentType type, UploadFile? file,
         CancellationToken cancellationToken) => UploadAsync(null, personId, type, null, file, cancellationToken);
 
     private async Task<InteractionAttachment> UploadAsync(Guid? interactionId, Guid? personId, AttachmentType type,
@@ -23,7 +24,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         cancellationToken = admission.CancellationToken;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Lifetime);
         cancellationToken = lifetime.Token;
-        if (!Enum.IsDefined(type) || personId.HasValue && type is not (AttachmentType.Image or AttachmentType.Screenshot))
+        if (!Enum.IsDefined(type) || personId.HasValue && type is not (AttachmentType.Image or AttachmentType.Screenshot or AttachmentType.Audio))
             throw new FeatureValidationException("Attachment type is not supported.");
         if (type == AttachmentType.Text)
         {
@@ -32,7 +33,8 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         }
         else if (upload is null || upload.Length == 0 || textContent is not null)
             throw new FeatureValidationException("File attachments require a non-empty file and cannot include TextContent.");
-        var maximum = personId.HasValue ? Math.Min(options.AttachmentMaxBytes, analysis.ImageBytes) : options.AttachmentMaxBytes;
+        var maximum = personId.HasValue && type != AttachmentType.Audio
+            ? Math.Min(options.AttachmentMaxBytes, analysis.ImageBytes) : options.AttachmentMaxBytes;
         if (upload?.Length > maximum)
             throw new FeatureValidationException("Attachment files exceed the configured upload limit.");
 
@@ -53,8 +55,18 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         {
             await using var content = file.OpenRead();
             using var buffer = await ReadBoundedAsync(content, maximum, cancellationToken);
-            if (personId.HasValue && !ImageSignature.Matches(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), file.MimeType?.ToLowerInvariant()))
-                throw new FeatureValidationException("Expected a PNG, JPEG or WebP image with matching content type.");
+            if (personId.HasValue)
+            {
+                var mime = file.MimeType?.Split(';', 2)[0].Trim().ToLowerInvariant();
+                var bytes = buffer.GetBuffer().AsSpan(0, (int)buffer.Length);
+                if (type == AttachmentType.Audio)
+                {
+                    if (mime is null || !AudioSignature.Matches(bytes, mime))
+                        throw new FeatureValidationException("Expected supported audio with matching content type.");
+                }
+                else if (!ImageSignature.Matches(bytes, file.MimeType?.ToLowerInvariant()))
+                    throw new FeatureValidationException("Expected a PNG, JPEG or WebP image with matching content type.");
+            }
             attachment.StorageKey = await storage.SaveAsync(buffer, file.FileName, file.MimeType, cancellationToken);
             attachment.MimeType = file.MimeType;
         }
@@ -68,7 +80,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
                 await persistence.AddPendingAttachmentAsync(attachment, successfulMutation.CancellationToken);
             }
             else if (personId is Guid contact)
-                await persistence.AddPendingPersonImageAsync(ownerId, contact, attachment, cancellationToken);
+                await persistence.AddPendingPersonFileAsync(ownerId, contact, attachment, cancellationToken);
             else await persistence.AddPendingAttachmentAsync(attachment, cancellationToken);
             if (attachment.StorageKey is not null)
             {

@@ -1,3 +1,4 @@
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using System.Security.Cryptography;
 using SocialTelemetry.Application.Contracts.Profiles;
 using SocialTelemetry.Application.Contracts.Storage;
@@ -11,20 +12,21 @@ namespace SocialTelemetry.Application.Features.Interactions.TranscribeAttachment
 public sealed class Scenario(ITranscriptPersistence persistence, LocalProfileOperation operation, IAttachmentStorage storage,
     ISpeechToTextClient speech, UploadOptions uploads, TranscriptOptions transcripts)
 {
-    public async Task<TranscriptMutation> ExecuteAsync(Input request, CancellationToken cancellationToken)
+    public async Task<TranscriptMutation> ExecuteAsync(Input request, CancellationToken cancellationToken, Guid? personId = null)
     {
         var ownerId = operation.RequireOwner();
+        var target = personId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(request.InteractionId);
         using var admission = await operation.EnterAsync(cancellationToken);
         cancellationToken = admission.CancellationToken;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Lifetime);
         cancellationToken = lifetime.Token;
-        var source = await persistence.LoadSourceAsync(ownerId, request.InteractionId, request.AttachmentId, cancellationToken);
+        var source = await persistence.LoadSourceAsync(ownerId, target, request.AttachmentId, cancellationToken);
         if (source.Type != AttachmentType.Audio) throw new SpeechToTextException(SpeechToTextFailure.InvalidAudio);
         if (source.Status != AttachmentStatus.Ready) throw new ConflictException();
         if (source.StorageKey is null) throw new NotFoundException();
         var audio = await ReadAudioAsync(source.StorageKey, cancellationToken);
         var digest = Convert.ToHexString(SHA256.HashData(audio));
-        var initial = await persistence.ReadTranscriptAsync(ownerId, request.AttachmentId, cancellationToken);
+        var initial = await persistence.ReadReadyTranscriptAsync(ownerId, target, request.AttachmentId, cancellationToken);
         if (initial is not null && (initial.SourceStorageKey != source.StorageKey || initial.SourceSha256 != digest))
             throw new ConflictException();
         var effective = initial?.CorrectedText ?? initial?.GeneratedText;
@@ -44,7 +46,7 @@ public sealed class Scenario(ITranscriptPersistence persistence, LocalProfileOpe
         if (Convert.ToHexString(SHA256.HashData(await ReadAudioAsync(source.StorageKey, cancellationToken))) != digest)
             throw new ConflictException();
 
-        return await persistence.CommitTranscriptAsync(ownerId, request.InteractionId, request.AttachmentId, ValidateSource, Decide, cancellationToken);
+        return await persistence.CommitTranscriptAsync(ownerId, target, request.AttachmentId, ValidateSource, Decide, cancellationToken);
 
         void ValidateSource(TranscriptSource currentSource)
         {

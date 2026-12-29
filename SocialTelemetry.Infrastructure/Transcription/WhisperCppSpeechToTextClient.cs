@@ -175,11 +175,7 @@ public sealed class WhisperCppSpeechToTextClient(IOptions<WhisperCppOptions> opt
         using var source = File.OpenRead(input);
         Span<byte> header = stackalloc byte[12];
         var read = source.Read(header);
-        return (read >= 12 && header[..4].SequenceEqual("RIFF"u8) && header[8..12].SequenceEqual("WAVE"u8)) ||
-            (read >= 3 && header[..3].SequenceEqual("ID3"u8)) ||
-            (read >= 2 && header[0] == 255 && (header[1] & 224) == 224) ||
-            (read >= 8 && header[4..8].SequenceEqual("ftyp"u8)) ||
-            (read >= 4 && (header[..4].SequenceEqual("OggS"u8) || header[..4].SequenceEqual(new byte[] { 26, 69, 223, 163 })));
+        return AudioSignature.Matches(header[..read]);
     }
 
     public void Dispose() => slots.Dispose();

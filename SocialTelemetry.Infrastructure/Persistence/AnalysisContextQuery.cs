@@ -154,12 +154,14 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
         return new(false, await query.OrderBy(attachment => attachment.Id).Take(limits.EvidenceCount + 1).ToListAsync(cancellationToken));
     }
 
-    public async Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid interactionId,
-        int textLimit, CancellationToken cancellationToken)
+    public async Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid parentId,
+        int textLimit, CancellationToken cancellationToken, Guid? personId = null)
     {
-        var query = database.AttachmentTranscripts.AsNoTracking().Where(transcript =>
-            transcript.AttachmentId == attachmentId && transcript.Attachment.InteractionId == interactionId &&
-            transcript.Attachment.Interaction!.UserProfileId == owner);
+        var query = database.AttachmentTranscripts.AsNoTracking().Where(row => row.AttachmentId == attachmentId);
+        query = personId.HasValue
+            ? query.Where(row => row.Attachment.ChatId == parentId && row.Attachment.Chat!.PersonId == personId &&
+                row.Attachment.Chat.Person!.UserProfileId == owner)
+            : query.Where(row => row.Attachment.InteractionId == parentId && row.Attachment.Interaction!.UserProfileId == owner);
         if (await query.AnyAsync(transcript => (transcript.CorrectedText ?? transcript.GeneratedText ?? string.Empty).Length > textLimit, cancellationToken))
             return new(true, null);
         // Project only effective text; never materialize unused generated content.

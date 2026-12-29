@@ -8,15 +8,17 @@ public sealed class Endpoint(Scenario scenario) : Endpoint<Request, Response>
 {
     public override void Configure()
     {
-        Get("/interactions/{interactionId}/attachments/{attachmentId}/transcript");
+        Get("/interactions/{interactionId}/attachments/{attachmentId}/transcript",
+            "/people/{personId}/attachments/{attachmentId}/transcript");
         AllowAnonymous();
     }
 
     public override async Task HandleAsync(Request request, CancellationToken cancellationToken)
     {
+        Guid? personId = HttpContext.Request.RouteValues.ContainsKey("personId") ? Route<Guid>("personId") : null;
         try
         {
-            var transcript = await scenario.ExecuteAsync(request.InteractionId, request.AttachmentId, cancellationToken);
+            var transcript = await scenario.ExecuteAsync(request.InteractionId, request.AttachmentId, cancellationToken, personId);
             var response = new Response(transcript.AttachmentId, transcript.GeneratedText, transcript.CorrectedText,
                 transcript.CorrectedText ?? transcript.GeneratedText ?? string.Empty, transcript.ReviewStatus, transcript.ReviewedAt,
                 transcript.Version, transcript.SourceSha256, transcript.Provider, transcript.Model, transcript.TranscriptionVersion,
