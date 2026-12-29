@@ -10,7 +10,7 @@ public sealed record Message(Guid Id, Guid InteractionId, Guid? AnalysisId, stri
 public sealed record Turn(Message Question, Message Reply);
 public sealed record Delivery(Turn Turn, bool Replayed);
 public sealed record QuestionInput(string Content, string Selection);
-public sealed record SavedQuestion(Message Question, string Selection, Message? Reply);
+public sealed record SavedQuestion(Guid ChatId, Message Question, string Selection, Message? Reply);
 public sealed record ConversationContext(string Input, Guid? AnalysisId, DateTimeOffset? LastMessageAt,
     IReadOnlyList<AiImageInput> Images, Guid? SummaryVersion, Message? LastReply);
 

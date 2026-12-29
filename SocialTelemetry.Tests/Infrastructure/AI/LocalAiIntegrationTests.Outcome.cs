@@ -30,10 +30,11 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         var other = Guid.NewGuid();
         database.Interactions.Add(new() { Id = other, UserProfileId = seed.Owner, Title = "Unrelated situation",
             Participants = [new InteractionParticipant { PersonId = seed.Person }] });
-        database.AddRange(ChatRow(other, "user", "Different chat", 4),
-            ChatRow(seed.Interaction, "user", "Last detail", 3),
-            ChatRow(seed.Interaction, "assistant", "Earlier guess", 2),
-            ChatRow(seed.Interaction, "user", "Outside tail", 1));
+        await database.SaveChangesAsync(Cancellation);
+        database.AddRange(ChatRow(await SituationChatAsync(database, other), "user", "Different chat", 4),
+            ChatRow(seed.ChatId, "user", "Last detail", 3),
+            ChatRow(seed.ChatId, "assistant", "Earlier guess", 2),
+            ChatRow(seed.ChatId, "user", "Outside tail", 1));
         await database.SaveChangesAsync(Cancellation);
         using var server = new OutcomeServer();
         using var host = new LocalHost(fixture, server, services =>
@@ -80,7 +81,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         await AssertNoOutcomeAsync(seed, 1);
         Assert.Equal(original.ResultJson, (await database.InteractionAnalyses.AsNoTracking()
             .SingleAsync(row => row.Id == analysisId, Cancellation)).ResultJson);
-        Assert.Equal(3, await database.AnalysisConversationMessages.CountAsync(row => row.InteractionId == seed.Interaction, Cancellation));
+        Assert.Equal(3, await database.AnalysisConversationMessages.CountAsync(row => row.ChatId == seed.ChatId, Cancellation));
     }
 
     [Fact]
@@ -106,7 +107,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
         await using var scope = fixture.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        database.Add(ChatRow(seed.Interaction, "user", "Another detail", 1));
+        database.Add(ChatRow(seed.ChatId, "user", "Another detail", 1));
         await database.SaveChangesAsync(Cancellation);
         var card = Assert.IsType<Detail>(await contender.GetFromJsonAsync<Detail>(path, Cancellation));
         Assert.Equal("Updated", card.Title);
@@ -319,7 +320,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
             {
                 await using var scope = fixture.CreateAsyncScope();
                 var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                database.Add(ChatRow(seed.Interaction, "user", "Later correction", 1));
+                database.Add(ChatRow(seed.ChatId, "user", "Later correction", 1));
                 await database.SaveChangesAsync(Cancellation);
             }
         }

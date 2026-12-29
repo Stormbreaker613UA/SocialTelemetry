@@ -304,6 +304,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("ChatId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Content")
                         .IsRequired()
                         .HasColumnType("text");
@@ -316,10 +319,6 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid?>("InteractionAnalysisId")
                         .HasColumnType("uuid");
-
-                    b.Property<Guid>("InteractionId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("ChatId");
 
                     b.Property<string>("LastFailureCode")
                         .HasMaxLength(64)
@@ -351,7 +350,7 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.HasIndex("ReplyToMessageId")
                         .IsUnique();
 
-                    b.HasIndex("InteractionId", "CreatedAt", "Id");
+                    b.HasIndex("ChatId", "CreatedAt", "Id");
 
                     b.ToTable("AnalysisConversationMessages");
                 });
@@ -417,9 +416,35 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("InteractionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PersonId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("UserProfileId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
-                    b.ToTable("Chats");
+                    b.HasIndex("InteractionId")
+                        .IsUnique();
+
+                    b.HasIndex("PersonId")
+                        .IsUnique();
+
+                    b.HasIndex("UserProfileId");
+
+                    b.ToTable("Chats", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Chats_OneParent", "(CASE WHEN \"InteractionId\" IS NULL THEN 0 ELSE 1 END +\n CASE WHEN \"PersonId\" IS NULL THEN 0 ELSE 1 END +\n CASE WHEN \"UserProfileId\" IS NULL THEN 0 ELSE 1 END) = 1");
+                        });
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.ChatSummary", b =>
@@ -553,10 +578,13 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ChatId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("InteractionId")
+                    b.Property<Guid?>("InteractionId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("MimeType")
@@ -579,9 +607,14 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ChatId");
+
                     b.HasIndex("InteractionId");
 
-                    b.ToTable("InteractionAttachments");
+                    b.ToTable("InteractionAttachments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Attachments_OneParent", "(\"InteractionId\" IS NULL) <> (\"ChatId\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.InteractionParticipant", b =>
@@ -597,6 +630,61 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.HasIndex("PersonId");
 
                     b.ToTable("InteractionParticipants");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Journal.JournalEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PersonId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserProfileId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PersonId");
+
+                    b.HasIndex("UserProfileId");
+
+                    b.ToTable("JournalEntries");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Journal.JournalSource", b =>
+                {
+                    b.Property<Guid>("JournalEntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TitleSnapshot")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("JournalEntryId", "Kind", "SourceId");
+
+                    b.ToTable("JournalSources");
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.People.Person", b =>
@@ -1245,16 +1333,16 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", b =>
                 {
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Chat", "Chat")
+                        .WithMany()
+                        .HasForeignKey("ChatId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
                     b.HasOne("SocialTelemetry.Domain.Interactions.InteractionAnalysis", "InteractionAnalysis")
                         .WithMany("ConversationMessages")
                         .HasForeignKey("InteractionAnalysisId")
                         .OnDelete(DeleteBehavior.SetNull);
-
-                    b.HasOne("SocialTelemetry.Domain.Interactions.Chat", "Chat")
-                        .WithMany()
-                        .HasForeignKey("InteractionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
 
                     b.HasOne("SocialTelemetry.Domain.Interactions.AnalysisConversationMessage", null)
                         .WithOne()
@@ -1281,11 +1369,24 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                 {
                     b.HasOne("SocialTelemetry.Domain.Interactions.Interaction", "Interaction")
                         .WithOne()
-                        .HasForeignKey("SocialTelemetry.Domain.Interactions.Chat", "Id")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .HasForeignKey("SocialTelemetry.Domain.Interactions.Chat", "InteractionId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("SocialTelemetry.Domain.People.Person", "Person")
+                        .WithOne()
+                        .HasForeignKey("SocialTelemetry.Domain.Interactions.Chat", "PersonId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("SocialTelemetry.Domain.Users.UserProfile", "UserProfile")
+                        .WithMany()
+                        .HasForeignKey("UserProfileId")
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("Interaction");
+
+                    b.Navigation("Person");
+
+                    b.Navigation("UserProfile");
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.ChatSummary", b =>
@@ -1323,11 +1424,17 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.InteractionAttachment", b =>
                 {
+                    b.HasOne("SocialTelemetry.Domain.Interactions.Chat", "Chat")
+                        .WithMany()
+                        .HasForeignKey("ChatId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("SocialTelemetry.Domain.Interactions.Interaction", "Interaction")
                         .WithMany("Attachments")
                         .HasForeignKey("InteractionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Chat");
 
                     b.Navigation("Interaction");
                 });
@@ -1349,6 +1456,35 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.Navigation("Interaction");
 
                     b.Navigation("Person");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Journal.JournalEntry", b =>
+                {
+                    b.HasOne("SocialTelemetry.Domain.People.Person", "Person")
+                        .WithMany()
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("SocialTelemetry.Domain.Users.UserProfile", "UserProfile")
+                        .WithMany()
+                        .HasForeignKey("UserProfileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Person");
+
+                    b.Navigation("UserProfile");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Journal.JournalSource", b =>
+                {
+                    b.HasOne("SocialTelemetry.Domain.Journal.JournalEntry", "Entry")
+                        .WithMany("Sources")
+                        .HasForeignKey("JournalEntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Entry");
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.People.Person", b =>
@@ -1523,6 +1659,11 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("SocialTelemetry.Domain.Interactions.InteractionAnalysis", b =>
                 {
                     b.Navigation("ConversationMessages");
+                });
+
+            modelBuilder.Entity("SocialTelemetry.Domain.Journal.JournalEntry", b =>
+                {
+                    b.Navigation("Sources");
                 });
 
             modelBuilder.Entity("SocialTelemetry.Domain.People.Person", b =>

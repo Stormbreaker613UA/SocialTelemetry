@@ -9,18 +9,18 @@ public sealed class TranscriptPersistence(AppDbContext database) : ITranscriptPe
 {
     public async Task<TranscriptSource> LoadSourceAsync(Guid ownerId, Guid interactionId, Guid attachmentId, CancellationToken cancellationToken) =>
         await database.InteractionAttachments.AsNoTracking()
-            .Where(attachment => attachment.Interaction.UserProfileId == ownerId &&
+            .Where(attachment => attachment.Interaction!.UserProfileId == ownerId &&
                 attachment.Id == attachmentId && attachment.InteractionId == interactionId)
-            .Select(attachment => new TranscriptSource(attachment.Interaction.UserProfileId, attachment.Type, attachment.Status, attachment.StorageKey))
+            .Select(attachment => new TranscriptSource(attachment.Interaction!.UserProfileId, attachment.Type, attachment.Status, attachment.StorageKey))
             .SingleOrDefaultAsync(cancellationToken) ?? throw new NotFoundException();
 
     public Task<AttachmentTranscript?> ReadTranscriptAsync(Guid ownerId, Guid attachmentId, CancellationToken cancellationToken) =>
         database.AttachmentTranscripts.AsNoTracking().SingleOrDefaultAsync(transcript =>
-            transcript.Attachment.Interaction.UserProfileId == ownerId && transcript.AttachmentId == attachmentId, cancellationToken);
+            transcript.Attachment.Interaction!.UserProfileId == ownerId && transcript.AttachmentId == attachmentId, cancellationToken);
 
     public Task<AttachmentTranscript?> ReadReadyTranscriptAsync(Guid ownerId, Guid interactionId, Guid attachmentId, CancellationToken cancellationToken) =>
         database.AttachmentTranscripts.AsNoTracking().SingleOrDefaultAsync(transcript =>
-            transcript.Attachment.Interaction.UserProfileId == ownerId && transcript.AttachmentId == attachmentId &&
+            transcript.Attachment.Interaction!.UserProfileId == ownerId && transcript.AttachmentId == attachmentId &&
             transcript.Attachment.InteractionId == interactionId && transcript.Attachment.Type == AttachmentType.Audio &&
             transcript.Attachment.Status == AttachmentStatus.Ready, cancellationToken);
 
@@ -35,7 +35,7 @@ public sealed class TranscriptPersistence(AppDbContext database) : ITranscriptPe
             var source = await LoadSourceAsync(ownerId, interactionId, attachmentId, cancellationToken);
             validateSource(source);
             var transcript = await database.AttachmentTranscripts.SingleOrDefaultAsync(current =>
-                current.Attachment.Interaction.UserProfileId == ownerId && current.AttachmentId == attachmentId, cancellationToken);
+                current.Attachment.Interaction!.UserProfileId == ownerId && current.AttachmentId == attachmentId, cancellationToken);
             var mutation = decide(transcript);
             if (mutation.SaveChanges)
             {

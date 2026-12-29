@@ -27,16 +27,15 @@ public sealed class AnalysisConversationMessageConfiguration : IEntityTypeConfig
 {
     public void Configure(EntityTypeBuilder<AnalysisConversationMessage> builder)
     {
-        builder.HasIndex(message => new { message.InteractionId, message.CreatedAt, message.Id });
+        builder.HasIndex(message => new { message.ChatId, message.CreatedAt, message.Id });
         builder.HasIndex(message => message.ReplyToMessageId).IsUnique();
         builder.HasOne<AnalysisConversationMessage>().WithOne()
             .HasForeignKey<AnalysisConversationMessage>(message => message.ReplyToMessageId)
             .OnDelete(DeleteBehavior.NoAction);
         builder.Property(message => message.LastFailureCode).HasMaxLength(64);
-        builder.Property(message => message.InteractionId).HasColumnName("ChatId");
         builder.HasOne(message => message.Chat)
             .WithMany()
-            .HasForeignKey(message => message.InteractionId)
+            .HasForeignKey(message => message.ChatId)
             .OnDelete(DeleteBehavior.Cascade);
     }
 }
@@ -46,7 +45,17 @@ public sealed class ChatConfiguration : IEntityTypeConfiguration<Chat>, IEntityT
     public void Configure(EntityTypeBuilder<Chat> builder)
     {
         builder.Property(chat => chat.Id).ValueGeneratedNever();
-        builder.HasOne(chat => chat.Interaction).WithOne().HasForeignKey<Chat>(chat => chat.Id)
+        builder.ToTable("Chats", table => table.HasCheckConstraint("CK_Chats_OneParent",
+            """
+            (CASE WHEN "InteractionId" IS NULL THEN 0 ELSE 1 END +
+             CASE WHEN "PersonId" IS NULL THEN 0 ELSE 1 END +
+             CASE WHEN "UserProfileId" IS NULL THEN 0 ELSE 1 END) = 1
+            """));
+        builder.HasOne(chat => chat.Interaction).WithOne().HasForeignKey<Chat>(chat => chat.InteractionId)
+            .OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(chat => chat.Person).WithOne().HasForeignKey<Chat>(chat => chat.PersonId)
+            .OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(chat => chat.UserProfile).WithMany().HasForeignKey(chat => chat.UserProfileId)
             .OnDelete(DeleteBehavior.Cascade);
     }
 

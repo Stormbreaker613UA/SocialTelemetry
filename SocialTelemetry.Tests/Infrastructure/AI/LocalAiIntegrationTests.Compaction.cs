@@ -22,18 +22,19 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
 {
     private async Task<Guid> ConversationAsync(bool unanswered = false)
     {
-        var id = (await SeedAsync()).Interaction;
+        var seed = await SeedAsync();
+        var id = seed.Interaction;
         await using var scope = fixture.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var first = ChatRow(id, "user", "I offered to help on Monday.", 1);
+        var first = ChatRow(seed.ChatId, "user", "I offered to help on Monday.", 1);
         if (unanswered) first.SelectedAttachmentIdsJson = "[]";
-        var last = ChatRow(id, "assistant", "Ask about the venue.", 4);
+        var last = ChatRow(seed.ChatId, "assistant", "Ask about the venue.", 4);
         last.Provider = LocalAiConfiguration.ProviderId;
         last.Model = "local-a";
         last.InputTokens = 850;
         last.OutputTokens = 0;
-        database.AddRange(first, ChatRow(id, "assistant", "Confirm the day.", 2),
-            ChatRow(id, "user", "We agreed on Friday instead.", 3), last);
+        database.AddRange(first, ChatRow(seed.ChatId, "assistant", "Confirm the day.", 2),
+            ChatRow(seed.ChatId, "user", "We agreed on Friday instead.", 3), last);
         await database.SaveChangesAsync(Cancellation);
         return id;
     }
@@ -83,14 +84,14 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Equal(850, history.Messages[3].InputTokens);
         await using var scope = fixture.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var summary = await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.ChatId == id, Cancellation);
+        var summary = await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.Chat.InteractionId == id, Cancellation);
         Assert.Equal(history.Messages[3].Id, summary.ThroughMessageId);
         Assert.Equal("returned-local-a", summary.Model);
         Assert.Equal(LocalAiConfiguration.ProviderId, summary.Provider);
         var covered = await db.AnalysisConversationMessages.SingleAsync(row => row.Id == history.Messages[0].Id, Cancellation);
         covered.Content = "Corrected earlier message";
         await db.SaveChangesAsync(Cancellation);
-        Assert.False(await db.ChatSummaries.AnyAsync(row => row.ChatId == id, Cancellation));
+        Assert.False(await db.ChatSummaries.AnyAsync(row => row.Chat.InteractionId == id, Cancellation));
         await AskAsync(client, id, "Check the change.");
         Assert.Contains(covered.Content, server.Input);
     }
@@ -121,7 +122,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         await server.Started.Task.WaitAsync(TimeSpan.FromSeconds(30), Cancellation);
         await using var scope = fixture.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var query = db.ChatSummaries.AsNoTracking().Where(row => row.ChatId == id).Select(row => row.Version);
+        var query = db.ChatSummaries.AsNoTracking().Where(row => row.Chat.InteractionId == id).Select(row => row.Version);
         Guid winner;
         try
         {
@@ -134,7 +135,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
             }
             else
             {
-                var first = await db.AnalysisConversationMessages.Where(row => row.InteractionId == id)
+                var first = await db.AnalysisConversationMessages.Where(row => row.Chat.InteractionId == id)
                     .OrderBy(row => row.CreatedAt).FirstAsync(Cancellation);
                 first.Content = "Changed";
                 await db.SaveChangesAsync(Cancellation);
@@ -169,7 +170,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Contains("Next?", server.Input);
         await using var scope = fixture.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var query = db.ChatSummaries.AsNoTracking().Where(row => row.ChatId == id).Select(row => row.Version);
+        var query = db.ChatSummaries.AsNoTracking().Where(row => row.Chat.InteractionId == id).Select(row => row.Version);
         var version = await query.SingleAsync(Cancellation);
         using var other = new LocalHost(fixture, new TextServer { Fail = true });
         using var second = other.Client();
@@ -177,7 +178,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         using var failure = await CompactAsync(second, id);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failure.StatusCode);
         Assert.Equal(version, await query.SingleAsync(Cancellation));
-        Assert.Equal(6, await db.AnalysisConversationMessages.CountAsync(row => row.InteractionId == id, Cancellation));
+        Assert.Equal(6, await db.AnalysisConversationMessages.CountAsync(row => row.Chat.InteractionId == id, Cancellation));
     }
 
     [Fact]
@@ -186,7 +187,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         var id = await ConversationAsync();
         await using var scope = fixture.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var rows = await db.AnalysisConversationMessages.Where(row => row.InteractionId == id).ToListAsync(Cancellation);
+        var rows = await db.AnalysisConversationMessages.Where(row => row.Chat.InteractionId == id).ToListAsync(Cancellation);
         foreach (var row in rows) row.CreatedAt = DateTimeOffset.UnixEpoch;
         await db.SaveChangesAsync(Cancellation);
         using var server = new TextServer();
@@ -200,7 +201,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         await SelectAsync(client, "local-a");
         await AssertCompactAsync(client, id, true);
         var ordered = rows.OrderBy(row => row.Id).ToArray();
-        var query = db.ChatSummaries.AsNoTracking().Where(row => row.ChatId == id).Select(row => row.ThroughMessageId);
+        var query = db.ChatSummaries.AsNoTracking().Where(row => row.Chat.InteractionId == id).Select(row => row.ThroughMessageId);
         Assert.Equal(ordered[^2].Id, await query.SingleAsync(Cancellation));
         await AskAsync(client, id, "What now?");
         Assert.Equal(ordered[^1].Id, await query.SingleAsync(Cancellation));
@@ -230,7 +231,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         await BindAsync(scope.ServiceProvider, interaction.UserProfileId);
         var title = db.Entry(interaction).Property(row => row.Title);
         var original = title.OriginalValue;
-        var previous = await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.ChatId == id, Cancellation);
+        var previous = await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.Chat.InteractionId == id, Cancellation);
         gate.Target = db;
         var pending = scope.ServiceProvider.GetRequiredService<Compact>().ExecuteAsync(id, Cancellation);
         try
@@ -249,7 +250,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         await using var fresh = fixture.CreateAsyncScope();
         var check = fresh.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.Equal(original, (await check.Interactions.SingleAsync(row => row.Id == id, Cancellation)).Title);
-        var retained = await check.ChatSummaries.SingleAsync(row => row.ChatId == id, Cancellation);
+        var retained = await check.ChatSummaries.SingleAsync(row => row.Chat.InteractionId == id, Cancellation);
         Assert.Equal(previous.Version, retained.Version);
         Assert.Equal(previous.ThroughMessageId, retained.ThroughMessageId);
         await AssertCompactAsync(client, id, true);
@@ -289,11 +290,11 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var interaction = await db.Interactions.SingleAsync(row => row.Id == id, Cancellation);
         await BindAsync(scope.ServiceProvider, interaction.UserProfileId);
-        var tracked = await db.ChatSummaries.SingleAsync(row => row.ChatId == id, Cancellation);
+        var tracked = await db.ChatSummaries.SingleAsync(row => row.Chat.InteractionId == id, Cancellation);
         var first = tracked.Version;
         await AskAsync(client, id, "Second batch");
         await AssertCompactAsync(client, id, true);
-        var versions = db.ChatSummaries.AsNoTracking().Where(row => row.ChatId == id).Select(row => row.Version);
+        var versions = db.ChatSummaries.AsNoTracking().Where(row => row.Chat.InteractionId == id).Select(row => row.Version);
         var second = await versions.SingleAsync(Cancellation);
         Assert.NotEqual(first, second);
         var turn = await AskAsync(client, id, "Third batch");
@@ -308,7 +309,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
 
         failure.Target = null;
         Assert.True(await scenario.ExecuteAsync(id, Cancellation));
-        Assert.Same(tracked, await db.ChatSummaries.SingleAsync(row => row.ChatId == id, Cancellation));
+        Assert.Same(tracked, await db.ChatSummaries.SingleAsync(row => row.Chat.InteractionId == id, Cancellation));
         Assert.NotEqual(second, tracked.Version);
         Assert.Equal(tracked.Version, await versions.SingleAsync(Cancellation));
         Assert.Equal(tracked.Version, db.Entry(tracked).Property(row => row.Version).OriginalValue);
@@ -320,7 +321,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Equal("Retained edit", tracked.Content);
         Assert.Equal(original, db.Entry(tracked).Property(row => row.Content).OriginalValue);
         Assert.Equal(EntityState.Modified, db.Entry(tracked).State);
-        Assert.Equal(original, (await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.ChatId == id, Cancellation)).Content);
+        Assert.Equal(original, (await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.Chat.InteractionId == id, Cancellation)).Content);
     }
 
     private sealed class FailSummaryCommit : DbTransactionInterceptor
@@ -348,7 +349,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         var interaction = await db.Interactions.SingleAsync(row => row.Id == id, Cancellation);
         interaction.Description = new string('я', 8000);
         interaction.UserThoughts = new string('ю', 4000);
-        var newest = await db.AnalysisConversationMessages.Where(row => row.InteractionId == id)
+        var newest = await db.AnalysisConversationMessages.Where(row => row.Chat.InteractionId == id)
             .OrderByDescending(row => row.CreatedAt).FirstAsync(Cancellation);
         if (!automatic) newest.Content = new string('a', 6000);
         await db.SaveChangesAsync(Cancellation);
@@ -377,9 +378,9 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Equal(4, history.GetArrayLength());
         Assert.Contains("Monday", history[0].GetProperty("content").GetString());
         Assert.Equal(newest.Content, history[3].GetProperty("content").GetString());
-        var saved = await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.ChatId == id, Cancellation);
+        var saved = await db.ChatSummaries.AsNoTracking().SingleAsync(row => row.Chat.InteractionId == id, Cancellation);
         Assert.Equal(memory, saved.Content);
-        Assert.Equal(6, await db.AnalysisConversationMessages.CountAsync(row => row.InteractionId == id, Cancellation));
+        Assert.Equal(6, await db.AnalysisConversationMessages.CountAsync(row => row.Chat.InteractionId == id, Cancellation));
         Assert.True(await db.AnalysisConversationMessages.AnyAsync(row => row.ReplyToMessageId == messageId, Cancellation));
     }
 
@@ -416,7 +417,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         Assert.Equal(model, turn.Reply.Model);
         await using var scope = fixture.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.True(await db.ChatSummaries.AnyAsync(row => row.ChatId == id && row.Model == model && row.Content != "", Cancellation));
-        Assert.Equal(6, await db.AnalysisConversationMessages.CountAsync(row => row.InteractionId == id, Cancellation));
+        Assert.True(await db.ChatSummaries.AnyAsync(row => row.Chat.InteractionId == id && row.Model == model && row.Content != "", Cancellation));
+        Assert.Equal(6, await db.AnalysisConversationMessages.CountAsync(row => row.Chat.InteractionId == id, Cancellation));
     }
 }

@@ -167,7 +167,8 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
     private async Task<AnalysisEvidence> LoadTranscriptEvidenceAsync(Guid owner, InteractionAttachment attachment, CancellationToken cancellationToken)
     {
         var textLimit = Math.Min(limits.TextEvidenceCharacters, transcriptOptions.TextCharacters);
-        var transcript = CheckRead(await query.TranscriptAsync(owner, attachment.Id, attachment.InteractionId, textLimit, cancellationToken));
+        var interactionId = attachment.InteractionId ?? throw new NotFoundException();
+        var transcript = CheckRead(await query.TranscriptAsync(owner, attachment.Id, interactionId, textLimit, cancellationToken));
         if (transcript is null || transcript.ReviewStatus != TranscriptReviewStatus.Reviewed ||
             transcript.ReviewedAt is null || transcript.Version == Guid.Empty || string.IsNullOrWhiteSpace(transcript.Text))
             throw new AiProviderException(AiFailure.TranscriptNotReady);

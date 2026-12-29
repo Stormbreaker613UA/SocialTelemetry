@@ -3,7 +3,7 @@ namespace SocialTelemetry.Domain.Interactions;
 public sealed class AnalysisConversationMessage
 {
     public Guid Id { get; set; }
-    public Guid InteractionId { get; set; }
+    public Guid ChatId { get; set; }
     public Guid? InteractionAnalysisId { get; set; }
     public Guid? ReplyToMessageId { get; set; }
     public string? SelectedAttachmentIdsJson { get; set; }

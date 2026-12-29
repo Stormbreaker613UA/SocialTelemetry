@@ -6,7 +6,8 @@ using SocialTelemetry.Infrastructure.Storage;
 
 namespace SocialTelemetry.Infrastructure.Persistence;
 
-public sealed class InteractionPersistence(AppDbContext database, IAttachmentStorage storage) : IInteractionPersistence
+public sealed class InteractionPersistence(AppDbContext database, IAttachmentStorage storage,
+    ILogger<InteractionPersistence> logger) : IInteractionPersistence
 {
     public Task<bool> ProfileExistsAsync(Guid ownerId, Guid profileId, CancellationToken cancellationToken) =>
         database.UserProfiles.AsNoTracking().AnyAsync(profile => profile.Id == ownerId && profile.Id == profileId, cancellationToken);
@@ -72,7 +73,11 @@ public sealed class InteractionPersistence(AppDbContext database, IAttachmentSto
 
     public async Task DeleteInteractionAsync(Interaction interaction, CancellationToken cancellationToken)
     {
+        var keys = await database.InteractionAttachments.Where(row => row.Chat!.InteractionId == interaction.Id &&
+            row.StorageKey != null).Select(row => row.StorageKey!).Distinct().ToArrayAsync(cancellationToken);
         database.Interactions.Remove(interaction);
         await database.SaveChangesAsync(cancellationToken);
+        if (database.Database.CurrentTransaction is null)
+            await AttachmentFileCleanup.DeleteUnreferencedAsync(database, storage, keys, logger);
     }
 }

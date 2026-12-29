@@ -1,11 +1,13 @@
 using Microsoft.EntityFrameworkCore;
 using SocialTelemetry.Application.Exceptions;
+using SocialTelemetry.Application.Contracts.Storage;
+using SocialTelemetry.Infrastructure.Storage;
 using SocialTelemetry.Application.Features.People;
 using SocialTelemetry.Domain.People;
 
 namespace SocialTelemetry.Infrastructure.Persistence;
 
-public sealed class PeoplePersistence(AppDbContext database) : IPeoplePersistence
+public sealed class PeoplePersistence(AppDbContext database, IAttachmentStorage storage, ILogger<PeoplePersistence> logger) : IPeoplePersistence
 {
     public Task<bool> ProfileExistsAsync(Guid ownerId, Guid profileId, CancellationToken cancellationToken) =>
         database.UserProfiles.AsNoTracking().AnyAsync(profile => profile.Id == ownerId && profile.Id == profileId, cancellationToken);
@@ -56,7 +58,11 @@ public sealed class PeoplePersistence(AppDbContext database) : IPeoplePersistenc
 
     public async Task DeletePersonAsync(Person person, CancellationToken cancellationToken)
     {
+        var keys = await database.InteractionAttachments.Where(row => row.Chat!.PersonId == person.Id &&
+            row.StorageKey != null).Select(row => row.StorageKey!).Distinct().ToArrayAsync(cancellationToken);
         database.People.Remove(person);
         await database.SaveChangesAsync(cancellationToken);
+        if (database.Database.CurrentTransaction is null)
+            await AttachmentFileCleanup.DeleteUnreferencedAsync(database, storage, keys, logger);
     }
 }

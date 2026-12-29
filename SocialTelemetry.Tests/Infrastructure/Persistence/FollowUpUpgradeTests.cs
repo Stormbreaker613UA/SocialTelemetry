@@ -48,6 +48,9 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
             var question = Guid.NewGuid();
             var reply = Guid.NewGuid();
             var second = Guid.NewGuid();
+            var attachment = Guid.NewGuid();
+            var version = Guid.NewGuid();
+            var selection = System.Text.Json.JsonSerializer.Serialize(new[] { attachment });
             await using (var previous = new AppDbContext(options.Options))
             {
                 var baseline = previous.Database.GetMigrations().Single(id => id.EndsWith("_AddFavoritesAndGroups", StringComparison.Ordinal));
@@ -74,7 +77,8 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
                 var outcome = sqlite ? "20261221014916_InteractionOutcome" : "20261221014912_InteractionOutcome";
                 var usage = sqlite ? "20261227170213_ChatTokenUsage" : "20261227170210_ChatTokenUsage";
                 var compaction = sqlite ? "20261227230939_ChatCompaction" : "20261227230937_ChatCompaction";
-                Assert.Equal(new[] { provenance, chat, retry, outcome, usage, compaction },
+                var ownership = sqlite ? "20261228215531_ChatOwnershipAndJournal" : "20261228215528_ChatOwnershipAndJournal";
+                Assert.Equal(new[] { provenance, chat, retry, outcome, usage, compaction, ownership },
                     await previous.Database.GetPendingMigrationsAsync(Cancellation));
                 await previous.GetService<IMigrator>().MigrateAsync(provenance, Cancellation);
                 var later = new InteractionAnalysis { Id = second, InteractionId = interaction, Summary = "Later" };
@@ -87,11 +91,29 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
                 await previous.GetService<IMigrator>().MigrateAsync(usage, Cancellation);
                 await previous.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO "AnalysisConversationMessages" ("Id", "InteractionId", "Role", "Content", "CreatedAt", "SelectedAttachmentIdsJson")
-                    VALUES ({question}, {interaction}, 'user', 'Question', {timestamp}, '[]')
+                    VALUES ({question}, {interaction}, 'user', 'Question', {timestamp}, {selection})
                     """, Cancellation);
                 await previous.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE "AnalysisConversationMessages" SET "ReplyToMessageId" = {question}, "InputTokens" = 7, "OutputTokens" = 0
                     WHERE "Id" = {reply}
+                    """, Cancellation);
+                await previous.GetService<IMigrator>().MigrateAsync(compaction, Cancellation);
+                await previous.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "Interactions" SET "OutcomeSummary" = 'Approved', "OutcomeConclusions" = 'Decision',
+                        "OutcomeVersion" = {version}, "OutcomeSavedAt" = {timestamp} WHERE "Id" = {interaction}
+                    """, Cancellation);
+                await previous.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "InteractionAttachments" ("Id", "InteractionId", "Type", "Status", "StorageKey", "CreatedAt")
+                    VALUES ({attachment}, {interaction}, {(int)AttachmentType.Audio}, {(int)AttachmentStatus.Ready}, 'audio', {timestamp})
+                    """, Cancellation);
+                await previous.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "AttachmentTranscripts" ("AttachmentId", "CorrectedText", "ReviewStatus", "ReviewedAt", "Version",
+                        "SourceStorageKey", "SourceSha256", "CreatedAt", "UpdatedAt")
+                    VALUES ({attachment}, 'Reviewed', 1, {timestamp}, {version}, 'audio', {new string('a', 64)}, {timestamp}, {timestamp})
+                    """, Cancellation);
+                await previous.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "ChatSummaries" ("ChatId", "Version", "ThroughMessageId", "ThroughCreatedAt", "Content", "Provider", "Model", "UpdatedAt")
+                    VALUES ({interaction}, {version}, {message}, {timestamp}, 'Working', 'provider', 'model', {timestamp})
                     """, Cancellation);
             }
 
@@ -102,21 +124,38 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
             var retainedInteraction = await upgraded.Interactions.SingleAsync(Cancellation);
             Assert.Equal(interaction, retainedInteraction.Id);
             Assert.Equal("Earlier description", retainedInteraction.Description);
-            Assert.Null(retainedInteraction.OutcomeSummary);
-            Assert.Null(retainedInteraction.OutcomeConclusions);
-            Assert.Null(retainedInteraction.OutcomeSavedAt);
-            Assert.Null(retainedInteraction.OutcomeVersion);
-            Assert.Equal(interaction, (await upgraded.Chats.SingleAsync(Cancellation)).Id);
-            Assert.Empty(await upgraded.ChatSummaries.ToListAsync(Cancellation));
+            Assert.Equal("Approved", retainedInteraction.OutcomeSummary);
+            Assert.Equal("Decision", retainedInteraction.OutcomeConclusions);
+            Assert.Equal(DateTimeOffset.UnixEpoch, retainedInteraction.OutcomeSavedAt);
+            Assert.Equal(version, retainedInteraction.OutcomeVersion);
+            var retainedChat = await upgraded.Chats.SingleAsync(Cancellation);
+            Assert.Equal(interaction, retainedChat.Id);
+            Assert.Equal(interaction, retainedChat.InteractionId);
+            Assert.Equal(DateTimeOffset.UnixEpoch, retainedChat.CreatedAt);
+            var summary = await upgraded.ChatSummaries.SingleAsync(Cancellation);
+            Assert.Equal(interaction, summary.ChatId);
+            Assert.Equal(message, summary.ThroughMessageId);
+            Assert.Equal(version, summary.Version);
+            Assert.Equal("Working", summary.Content);
+            var audio = await upgraded.InteractionAttachments.SingleAsync(Cancellation);
+            Assert.Equal(attachment, audio.Id);
+            Assert.Equal(interaction, audio.InteractionId);
+            Assert.Null(audio.ChatId);
+            Assert.Equal(AttachmentStatus.Ready, audio.Status);
+            Assert.Equal("audio", audio.StorageKey);
+            var transcript = await upgraded.AttachmentTranscripts.SingleAsync(Cancellation);
+            Assert.Equal(attachment, transcript.AttachmentId);
+            Assert.Equal("Reviewed", transcript.CorrectedText);
+            Assert.Equal(version, transcript.Version);
             var history = await upgraded.AnalysisConversationMessages.OrderBy(row => row.CreatedAt).ThenBy(row => row.Id).ToListAsync(Cancellation);
             Assert.Equal(3, history.Count);
             Assert.All(history, row =>
             {
-                Assert.Equal(interaction, row.InteractionId);
+                Assert.Equal(interaction, row.ChatId);
                 Assert.Null(row.LastFailureCode);
             });
             var newer = history.Single(row => row.Id == reply);
-            Assert.Equal("[]", history.Single(row => row.Id == question).SelectedAttachmentIdsJson);
+            Assert.Equal(selection, history.Single(row => row.Id == question).SelectedAttachmentIdsJson);
             Assert.Equal(question, newer.ReplyToMessageId);
             Assert.Null(newer.SelectedAttachmentIdsJson);
             Assert.Equal(7, newer.InputTokens);

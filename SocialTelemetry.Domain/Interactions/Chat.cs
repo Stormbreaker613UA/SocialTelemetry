@@ -1,10 +1,19 @@
+using SocialTelemetry.Domain.People;
+using SocialTelemetry.Domain.Users;
+
 namespace SocialTelemetry.Domain.Interactions;
 
 public sealed class Chat
 {
-    // A situation and its single chat share a key. Ownership stays on the situation.
     public Guid Id { get; set; }
-    public Interaction Interaction { get; set; } = null!;
+    public Guid? InteractionId { get; set; }
+    public Guid? PersonId { get; set; }
+    public Guid? UserProfileId { get; set; }
+    public string? Title { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public Interaction? Interaction { get; set; }
+    public Person? Person { get; set; }
+    public UserProfile? UserProfile { get; set; }
 }
 
 public sealed class ChatSummary

@@ -24,9 +24,9 @@ public sealed class Scenario(IChatSummaryPersistence persistence, IAiClient clie
         return await CompactAsync(owner, interactionId, null, admission.CancellationToken);
     }
 
-    internal async Task<bool> CompactAsync(Guid owner, Guid chatId, AiSelectedModel? selected, CancellationToken token)
+    internal async Task<bool> CompactAsync(Guid owner, Guid interactionId, AiSelectedModel? selected, CancellationToken token)
     {
-        var source = await persistence.SnapshotAsync(owner, chatId, token);
+        var source = await persistence.SnapshotAsync(owner, interactionId, token);
         var batch = Build(source);
         if (batch is null) return false;
         selected ??= await client.GetSelectedModelAsync(token);
@@ -45,14 +45,14 @@ public sealed class Scenario(IChatSummaryPersistence persistence, IAiClient clie
         await client.ValidateExecutionAsync(response, token);
         var summary = new ChatSummary
         {
-            ChatId = chatId, Version = Guid.NewGuid(), Content = response.Text.Trim(),
+            ChatId = source.ChatId, Version = Guid.NewGuid(), Content = response.Text.Trim(),
             ThroughCreatedAt = batch.Last.CreatedAt, ThroughMessageId = batch.Last.Id,
             Provider = response.ProviderId, Model = response.Model, UpdatedAt = DateTimeOffset.UtcNow
         };
         using var commit = CancellationTokenSource.CreateLinkedTokenSource(token, response.LifetimeCancellationToken);
         try
         {
-            await persistence.ReplaceAsync(owner, summary, current => Build(current) == batch &&
+            await persistence.ReplaceAsync(owner, interactionId, summary, current => Build(current) == batch &&
                 source.Messages.Take(batch.Count).SequenceEqual(current.Messages.Take(batch.Count)),
                 leaseToken => client.AcquireExecutionLeaseAsync(response, leaseToken), commit.Token);
             return true;

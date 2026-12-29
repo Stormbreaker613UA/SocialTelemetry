@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using SocialTelemetry.Domain.Interactions;
+using SocialTelemetry.Domain.Journal;
 using SocialTelemetry.Domain.People;
 using SocialTelemetry.Domain.Users;
 using SocialTelemetry.Infrastructure.Storage;
@@ -37,6 +38,8 @@ public sealed partial class AppDbContext(
     public DbSet<AttachmentTranscript> AttachmentTranscripts => Set<AttachmentTranscript>();
     public DbSet<InteractionAnalysis> InteractionAnalyses => Set<InteractionAnalysis>();
     public DbSet<Chat> Chats => Set<Chat>();
+    public DbSet<JournalEntry> JournalEntries => Set<JournalEntry>();
+    public DbSet<JournalSource> JournalSources => Set<JournalSource>();
     public DbSet<ChatSummary> ChatSummaries => Set<ChatSummary>();
     public DbSet<AnalysisConversationMessage> AnalysisConversationMessages => Set<AnalysisConversationMessage>();
     public DbSet<SuggestedProfileUpdate> SuggestedProfileUpdates => Set<SuggestedProfileUpdate>();
@@ -85,8 +88,8 @@ public sealed partial class AppDbContext(
         if (HasAccountSecurityChanges()) return await SaveAccountSecurityChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         foreach (var entry in ChangeTracker.Entries<Interaction>().Where(entry => entry.State == EntityState.Added).ToArray())
         {
-            if (Chats.Local.FindEntry(entry.Entity.Id) is null)
-                Chats.Add(new Chat { Id = entry.Entity.Id });
+            if (!Chats.Local.Any(chat => chat.InteractionId == entry.Entity.Id))
+                Chats.Add(new Chat { Id = Guid.NewGuid(), InteractionId = entry.Entity.Id, CreatedAt = entry.Entity.CreatedAt });
         }
         var obsoleteAvatarKeys = avatarCleanup is null
             ? []
@@ -128,7 +131,7 @@ public sealed partial class AppDbContext(
         entry.Entity is UserProfile or UserProfileExternalConnection or Person or PersonExternalConnection or
             PersonGroup or PersonGroupMembership or PersonFact or PersonInference or Interaction or
             InteractionParticipant or InteractionAttachment or AttachmentTranscript or InteractionAnalysis or
-            Chat or ChatSummary or AnalysisConversationMessage or SuggestedProfileUpdate).ToArray();
+            Chat or ChatSummary or AnalysisConversationMessage or SuggestedProfileUpdate or JournalEntry or JournalSource).ToArray();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {

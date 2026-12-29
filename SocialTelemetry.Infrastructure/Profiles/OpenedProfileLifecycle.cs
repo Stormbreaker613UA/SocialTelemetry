@@ -46,7 +46,10 @@ public sealed class OpenedProfileLifecycle(AppDbContext database, LocalProfileOp
                     avatarKeys = await database.UserProfiles.Where(profile => profile.Id == owner && profile.AvatarStorageKey != null)
                         .Select(profile => profile.AvatarStorageKey!).Concat(database.People.Where(person => person.UserProfileId == owner &&
                             person.AvatarStorageKey != null).Select(person => person.AvatarStorageKey!)).Distinct().ToArrayAsync(cancellationToken);
-                    attachmentKeys = await database.InteractionAttachments.Where(attachment => attachment.Interaction.UserProfileId == owner &&
+                    var chats = database.OwnedChats(owner);
+                    attachmentKeys = await database.InteractionAttachments.Where(attachment =>
+                        (attachment.Interaction!.UserProfileId == owner || attachment.ChatId != null &&
+                         chats.Any(chat => chat.Id == attachment.ChatId)) &&
                         attachment.StorageKey != null).Select(attachment => attachment.StorageKey!).Distinct().ToArrayAsync(cancellationToken);
                     await database.DeleteOpenedLocalProfileAsync(owner, expectedVersion, nextVersion, cancellationToken);
                 }
@@ -70,20 +73,7 @@ public sealed class OpenedProfileLifecycle(AppDbContext database, LocalProfileOp
         // This operation just cancelled its own admission. Cleanup must not relabel its committed winner.
         var pending = !await cleanup.TryCleanAsync(owner, CancellationToken.None);
         pending |= !await avatars.DeleteUnreferencedAsync(database, avatarKeys);
-        foreach (var key in attachmentKeys)
-        {
-            try
-            {
-                if (await AttachmentFileCleanup.IsReferencedAsync(database, key, CancellationToken.None)) continue;
-                await attachments.DeleteAsync(key, CancellationToken.None);
-                await attachments.DeleteStagedAsync(key, CancellationToken.None);
-            }
-            catch (Exception exception)
-            {
-                pending = true;
-                logger.LogWarning("Deleted profile media cleanup deferred ({ExceptionType})", exception.GetType().Name);
-            }
-        }
+        pending |= !await AttachmentFileCleanup.DeleteUnreferencedAsync(database, attachments, attachmentKeys, logger);
         return new(null, nextVersion, pending);
     }
 }

@@ -511,7 +511,7 @@ public abstract class ProfileIsolationTestsContract<TFixture>(TFixture fixture) 
         services.AddScoped<IPeoplePersistence>(provider =>
         {
             var database = provider.GetRequiredService<AppDbContext>();
-            return new DeliveryPeoplePersistence(new PeoplePersistence(database), database,
+            return new DeliveryPeoplePersistence(ActivatorUtilities.CreateInstance<PeoplePersistence>(provider), database,
                 provider.GetRequiredService<LocalProfileOperation>(), gate);
         });
         services.RemoveAll<IUserProfilePersistence>();

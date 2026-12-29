@@ -13,7 +13,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         cancellationToken = admission.CancellationToken;
         var attachment = await persistence.FindAttachmentAsync(ownerId, interactionId, attachmentId, true, cancellationToken)
             ?? throw new NotFoundException();
-        return new Result(attachment.Id, attachment.InteractionId, attachment.Type, attachment.Status, attachment.MimeType,
+        return new Result(attachment.Id, interactionId, attachment.Type, attachment.Status, attachment.MimeType,
             attachment.Type == AttachmentType.Text ? attachment.TextContent : null, attachment.CreatedAt);
     }
 }

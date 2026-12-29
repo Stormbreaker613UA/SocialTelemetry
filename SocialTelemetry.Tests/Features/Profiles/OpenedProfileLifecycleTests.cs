@@ -151,6 +151,9 @@ public abstract class OpenedProfileLifecycleTestsContract<TFixture>(TFixture fix
                 var person = new Person { Id = Guid.NewGuid(), UserProfileId = profile, DisplayName = "Synthetic" };
                 var interaction = new Interaction { Id = Guid.NewGuid(), UserProfileId = profile, Title = "Synthetic", OccurredAt = DateTimeOffset.UtcNow };
                 database.People.Add(person); database.Interactions.Add(interaction);
+                database.Chats.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id });
+                database.Chats.Add(new() { Id = Guid.NewGuid(), UserProfileId = profile, Title = "Synthetic" });
+                database.JournalEntries.Add(new() { Id = Guid.NewGuid(), UserProfileId = profile, PersonId = person.Id, Content = "Retained" });
                 database.PersonFacts.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, Value = "Synthetic fact" });
                 database.InteractionParticipants.Add(new() { PersonId = person.Id, InteractionId = interaction.Id });
                 var attachment = new InteractionAttachment { Id = Guid.NewGuid(), InteractionId = interaction.Id, StorageKey = key,
@@ -161,7 +164,7 @@ public abstract class OpenedProfileLifecycleTestsContract<TFixture>(TFixture fix
                 database.PersonInferences.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, SourceInteractionId = interaction.Id, Value = "Synthetic inference" });
                 var analysis = new InteractionAnalysis { Id = Guid.NewGuid(), InteractionId = interaction.Id, Summary = "Synthetic historical analysis" };
                 database.Add(analysis);
-                database.AnalysisConversationMessages.Add(new() { Id = Guid.NewGuid(), InteractionId = interaction.Id, InteractionAnalysisId = analysis.Id, Role = "user", Content = "Synthetic history" });
+                database.AnalysisConversationMessages.Add(new() { Id = Guid.NewGuid(), Chat = new Chat { Id = Guid.NewGuid(), InteractionId = interaction.Id }, InteractionAnalysisId = analysis.Id, Role = "user", Content = "Synthetic history" });
                 database.SuggestedProfileUpdates.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, InteractionAnalysisId = analysis.Id, Field = "Notes", SuggestedValue = "Synthetic pending" });
                 database.PersonExternalConnections.Add(new() { Id = Guid.NewGuid(), PersonId = person.Id, Platform = "example", Handle = "synthetic" });
                 database.UserProfileExternalConnections.Add(new() { Id = Guid.NewGuid(), UserProfileId = profile, Platform = "example", Handle = "synthetic" });
@@ -194,6 +197,11 @@ public abstract class OpenedProfileLifecycleTestsContract<TFixture>(TFixture fix
         Assert.True(await stored.Set<LocalDeviceTicket>().AnyAsync(row => row.Id == device, Cancellation));
         Assert.True(await stored.People.AnyAsync(person => person.UserProfileId == other, Cancellation));
         Assert.False(await stored.People.AnyAsync(person => person.UserProfileId == owner, Cancellation));
+        Assert.False(await stored.Chats.AnyAsync(row => row.PersonId == removedPerson ||
+            row.UserProfileId == owner || row.InteractionId == removedInteraction, Cancellation));
+        Assert.False(await stored.JournalEntries.AnyAsync(row => row.UserProfileId == owner, Cancellation));
+        Assert.Equal(3, await stored.OwnedChats(other).CountAsync(Cancellation));
+        Assert.True(await stored.JournalEntries.AnyAsync(row => row.UserProfileId == other && row.PersonId != null, Cancellation));
         Assert.False(await stored.PersonFacts.AnyAsync(row => row.PersonId == removedPerson, Cancellation));
         Assert.False(await stored.PersonInferences.AnyAsync(row => row.PersonId == removedPerson, Cancellation));
         Assert.False(await stored.Interactions.AnyAsync(row => row.Id == removedInteraction, Cancellation));

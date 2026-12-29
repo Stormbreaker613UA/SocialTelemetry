@@ -7,6 +7,27 @@ namespace SocialTelemetry.Infrastructure.Storage;
 
 public static class AttachmentFileCleanup
 {
+    public static async Task<bool> DeleteUnreferencedAsync(AppDbContext database, IAttachmentStorage storage,
+        IEnumerable<string> keys, ILogger logger)
+    {
+        var complete = true;
+        foreach (var key in keys)
+        {
+            try
+            {
+                if (await IsReferencedAsync(database, key, CancellationToken.None)) continue;
+                await storage.DeleteAsync(key, CancellationToken.None);
+                await storage.DeleteStagedAsync(key, CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                complete = false;
+                logger.LogWarning("Attachment cleanup deferred ({ExceptionType})", exception.GetType().Name);
+            }
+        }
+        return complete;
+    }
+
     public static async Task DeleteForMarkedAttachmentsAsync(AppDbContext database, IAttachmentStorage storage,
         string key, CancellationToken cancellationToken)
     {

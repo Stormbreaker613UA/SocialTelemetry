@@ -20,8 +20,8 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
     public async Task Concurrent_analyses_preserve_separate_results_and_provenance()
     {
         var (interactionId, _, _) = await CreateInteractionAsync();
-        var firstAnalysis = CreateAnalysis(interactionId);
-        var secondAnalysis = CreateAnalysis(interactionId);
+        var firstAnalysis = await CreateAnalysisAsync(interactionId);
+        var secondAnalysis = await CreateAnalysisAsync(interactionId);
         await using var firstScope = fixture.CreateAsyncScope();
         await using var secondScope = fixture.CreateAsyncScope();
         var firstContext = firstScope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -63,9 +63,9 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
     {
         var (interactionId, personId, _) = await CreateInteractionAsync();
         var (otherInteractionId, otherPersonId, _) = await CreateInteractionAsync();
-        var firstAnalysis = CreateAnalysis(interactionId);
-        var secondAnalysis = CreateAnalysis(interactionId);
-        var otherAnalysis = CreateAnalysis(otherInteractionId);
+        var firstAnalysis = await CreateAnalysisAsync(interactionId);
+        var secondAnalysis = await CreateAnalysisAsync(interactionId);
+        var otherAnalysis = await CreateAnalysisAsync(otherInteractionId);
         await using (var scope = fixture.CreateAsyncScope())
         {
             var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -100,7 +100,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
         Assert.False(await verificationContext.InteractionAnalyses.AsNoTracking()
             .AnyAsync(analysis => removedAnalysisIds.Contains(analysis.Id), TestContext.Current.CancellationToken));
         var messages = await verificationContext.AnalysisConversationMessages.AsNoTracking()
-            .Where(message => message.InteractionId == interactionId).ToListAsync(TestContext.Current.CancellationToken);
+            .Where(message => message.ChatId == firstAnalysis.ConversationMessages.Single().ChatId).ToListAsync(TestContext.Current.CancellationToken);
         if (deleteInteraction) Assert.Empty(messages);
         else
         {
@@ -130,7 +130,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
     public async Task Deleting_person_removes_person_owned_suggestions_and_inferences_but_preserves_shared_analysis()
     {
         var (interactionId, personId, otherPersonId) = await CreateInteractionAsync();
-        var analysis = CreateAnalysis(interactionId);
+        var analysis = await CreateAnalysisAsync(interactionId);
         await using (var scope = fixture.CreateAsyncScope())
         {
             var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -170,7 +170,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
     public async Task Suggestions_preserve_review_data_and_reject_a_stale_review(SuggestionStatus decision)
     {
         var (interactionId, personId, _) = await CreateInteractionAsync();
-        var suggestion = CreateSuggestion(CreateAnalysis(interactionId), personId);
+        var suggestion = CreateSuggestion(await CreateAnalysisAsync(interactionId), personId);
         await using var firstScope = fixture.CreateAsyncScope();
         await using var secondScope = fixture.CreateAsyncScope();
         var firstContext = firstScope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -218,7 +218,16 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
         return (interaction.Id, personId, otherPersonId);
     }
 
-    private static InteractionAnalysis CreateAnalysis(Guid interactionId) => new()
+    private async Task<InteractionAnalysis> CreateAnalysisAsync(Guid interactionId)
+    {
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var chatId = await db.Chats.Where(chat => chat.InteractionId == interactionId)
+            .Select(chat => chat.Id).SingleAsync(TestContext.Current.CancellationToken);
+        return CreateAnalysis(interactionId, chatId);
+    }
+
+    private static InteractionAnalysis CreateAnalysis(Guid interactionId, Guid chatId) => new()
     {
         Id = Guid.NewGuid(),
         InteractionId = interactionId,
@@ -240,7 +249,7 @@ public abstract class AiReadinessTestsContract<TFixture>(TFixture fixture) : ICl
         CreatedAt = DateTimeOffset.UtcNow,
         ConversationMessages = [new AnalysisConversationMessage
         {
-            InteractionId = interactionId,
+            ChatId = chatId,
             Id = Guid.NewGuid(),
             Role = "user",
             Content = "Test follow-up",

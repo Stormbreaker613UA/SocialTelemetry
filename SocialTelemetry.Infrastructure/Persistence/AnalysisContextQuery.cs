@@ -53,7 +53,7 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
 
     public async Task<IReadOnlyList<Guid>> ParticipantIdsAsync(Guid owner, Guid interactionId, int maximumCount, CancellationToken cancellationToken) =>
         await database.InteractionParticipants.AsNoTracking()
-            .Where(participant => participant.InteractionId == interactionId && participant.Interaction.UserProfileId == owner)
+            .Where(participant => participant.InteractionId == interactionId && participant.Interaction!.UserProfileId == owner)
             .OrderBy(participant => participant.PersonId).Select(participant => participant.PersonId)
             .Take(maximumCount).ToListAsync(cancellationToken);
 
@@ -116,7 +116,7 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
         IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken)
     {
         var query = database.InteractionAttachments.AsNoTracking()
-            .Where(attachment => attachment.InteractionId == interactionId && attachment.Interaction.UserProfileId == owner);
+            .Where(attachment => attachment.InteractionId == interactionId && attachment.Interaction!.UserProfileId == owner);
         query = selectedIds is null ? query.Where(attachment => attachment.Status == AttachmentStatus.Ready)
             : query.Where(attachment => selectedIds.Contains(attachment.Id));
         if (await query.AnyAsync(attachment => attachment.TextContent != null &&
@@ -130,7 +130,7 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
     {
         var query = database.AttachmentTranscripts.AsNoTracking().Where(transcript =>
             transcript.AttachmentId == attachmentId && transcript.Attachment.InteractionId == interactionId &&
-            transcript.Attachment.Interaction.UserProfileId == owner);
+            transcript.Attachment.Interaction!.UserProfileId == owner);
         if (await query.AnyAsync(transcript => (transcript.CorrectedText ?? transcript.GeneratedText ?? string.Empty).Length > textLimit, cancellationToken))
             return new(true, null);
         // Project only effective text; never materialize unused generated content.
