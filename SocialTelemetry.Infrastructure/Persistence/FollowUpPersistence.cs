@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SocialTelemetry.Application.Contracts.AI;
 using SocialTelemetry.Application.Exceptions;
@@ -9,40 +10,53 @@ namespace SocialTelemetry.Infrastructure.Persistence;
 
 public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersistence
 {
-    internal static IOrderedQueryable<AnalysisConversationMessage> NewestOwned(AppDbContext database,
-        Guid owner, Guid interactionId, Guid? excludeQuestion = null) =>
-        database.AnalysisConversationMessages.AsNoTracking()
-            .Where(row => row.Id != excludeQuestion && row.Chat.InteractionId == interactionId && row.Chat.Interaction!.UserProfileId == owner &&
-                (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == interactionId))
-            .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id);
+    internal static IQueryable<Chat> OwnedChats(AppDbContext db, Guid owner, ChatTarget target) =>
+        target.IsPerson
+            ? db.Chats.Where(chat => chat.PersonId == target.Id && chat.Person!.UserProfileId == owner)
+            : db.Chats.Where(chat => chat.InteractionId == target.Id && chat.Interaction!.UserProfileId == owner);
 
-    public async Task<IReadOnlyList<Message>> ReadNewestAsync(Guid owner, Guid interactionId, int offset, int take,
+    internal static IOrderedQueryable<AnalysisConversationMessage> NewestOwned(AppDbContext database,
+        Guid owner, ChatTarget target, Guid? excludeQuestion = null)
+    {
+        var chats = OwnedChats(database, owner, target);
+        return database.AnalysisConversationMessages.AsNoTracking()
+            .Where(row => row.Id != excludeQuestion && chats.Any(chat => chat.Id == row.ChatId) &&
+                (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == target.InteractionId))
+            .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id);
+    }
+
+    private Task<bool> ExistsAsync(Guid owner, ChatTarget target, CancellationToken token) =>
+        target.IsPerson
+            ? database.People.AnyAsync(row => row.Id == target.Id && row.UserProfileId == owner, token)
+            : database.Interactions.AnyAsync(row => row.Id == target.Id && row.UserProfileId == owner, token);
+
+    public async Task<IReadOnlyList<Message>> ReadNewestAsync(Guid owner, ChatTarget target, int offset, int take,
         int characterLimit, CancellationToken cancellationToken, Guid? excludeQuestion = null)
     {
-        var page = NewestOwned(database, owner, interactionId, excludeQuestion).Skip(offset).Take(take);
+        var page = NewestOwned(database, owner, target, excludeQuestion).Skip(offset).Take(take);
         if (await page.AnyAsync(row => row.Content.Length > characterLimit, cancellationToken))
             throw new AiProviderException(AiFailure.EvidenceLimitExceeded);
-        var rows = await page.Select(row => new Message(row.Id, interactionId, row.InteractionAnalysisId, row.Role, row.Content,
+        var rows = await page.Select(row => new Message(row.Id, target.InteractionId, row.InteractionAnalysisId, row.Role, row.Content,
             row.CreatedAt, row.Provider, row.Model, row.ReplyToMessageId,
-            row.Role == "user" && row.SelectedAttachmentIdsJson != null &&
+            row.Role == "user" && (row.SelectedAttachmentIdsJson != null || row.ReferencedInteractionIdsJson != null) &&
                 !database.AnalysisConversationMessages.Any(answer => answer.ReplyToMessageId == row.Id && answer.ChatId == row.ChatId),
-            row.LastFailureCode, row.InputTokens, row.OutputTokens)).ToListAsync(cancellationToken);
-        if (rows.Count == 0 && !await database.Interactions.AsNoTracking()
-                .AnyAsync(row => row.Id == interactionId && row.UserProfileId == owner, cancellationToken))
-            throw new NotFoundException();
+            row.LastFailureCode, row.InputTokens, row.OutputTokens, target.PersonId, References(row.ReferencedInteractionIdsJson)))
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0 && !await ExistsAsync(owner, target, cancellationToken)) throw new NotFoundException();
         return rows;
     }
 
-    public async Task<SavedQuestion> PrepareAsync(Guid owner, Guid interactionId, Guid messageId, QuestionInput? input,
+    public async Task<SavedQuestion> PrepareAsync(Guid owner, ChatTarget target, Guid messageId, QuestionInput? input,
         Func<CancellationToken, Task> validateEvidence, CancellationToken cancellationToken)
     {
         RequireCleanContext();
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
         await database.LockAnalysisContextAsync(owner, cancellationToken);
-        var chatId = await database.Chats.Where(chat => chat.InteractionId == interactionId && chat.Interaction!.UserProfileId == owner)
-            .Select(chat => (Guid?)chat.Id).SingleOrDefaultAsync(cancellationToken) ?? throw new NotFoundException();
+        var chat = await OwnedChats(database, owner, target).AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (chat is null && (!target.IsPerson || input is null || !await ExistsAsync(owner, target, cancellationToken)))
+            throw new NotFoundException();
 
-        var existing = await FindAsync(owner, interactionId, messageId, cancellationToken);
+        var existing = await FindAsync(owner, target, messageId, cancellationToken);
         if (existing is not null)
         {
             if (input is not null && (input.Content != existing.Question.Content || input.Selection != existing.Selection))
@@ -52,7 +66,8 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         }
         if (input is null) throw new NotFoundException();
         await validateEvidence(cancellationToken);
-        var analysis = await database.InteractionAnalyses.Where(row => row.InteractionId == interactionId)
+        var chatId = chat?.Id ?? Guid.NewGuid();
+        var analysis = target.IsPerson ? null : await database.InteractionAnalyses.Where(row => row.InteractionId == target.Id)
             .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
             .Select(row => (Guid?)row.Id).FirstOrDefaultAsync(cancellationToken);
         var previous = await database.AnalysisConversationMessages.Where(row => row.ChatId == chatId)
@@ -60,10 +75,13 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         var now = DateTimeOffset.UtcNow;
         var time = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
         if (previous >= time) time = previous.Value.AddMicroseconds(1);
-        var question = new Message(messageId, interactionId, analysis, "user", input.Content, time, null, null, CanRetry: true);
+        var question = new Message(messageId, target.InteractionId, analysis, "user", input.Content, time, null, null, CanRetry: true,
+            PersonId: target.PersonId, ReferencedInteractionIds: target.IsPerson ? References(input.Selection) : null);
         var entity = ToEntity(question, chatId);
-        entity.SelectedAttachmentIdsJson = input.Selection;
+        if (!target.IsPerson) entity.SelectedAttachmentIdsJson = input.Selection;
         RequireCleanContext();
+        var newChat = chat is null ? new Chat { Id = chatId, PersonId = target.Id } : null;
+        if (newChat is not null) entity.Chat = newChat;
         database.Add(entity);
         try
         {
@@ -77,27 +95,33 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         {
             throw new NotFoundException();
         }
-        finally { database.Entry(entity).State = EntityState.Detached; }
+        finally
+        {
+            database.Entry(entity).State = EntityState.Detached;
+            if (newChat is not null) database.Entry(newChat).State = EntityState.Detached;
+        }
     }
 
-    private async Task<SavedQuestion?> FindAsync(Guid owner, Guid interactionId, Guid id, CancellationToken token)
+    private async Task<SavedQuestion?> FindAsync(Guid owner, ChatTarget target, Guid id, CancellationToken token)
     {
-        var messages = database.AnalysisConversationMessages.AsNoTracking()
-            .Where(row => row.Chat.InteractionId == interactionId && row.Chat.Interaction!.UserProfileId == owner &&
-                (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == interactionId));
+        var messages = NewestOwned(database, owner, target);
         var question = await messages.SingleOrDefaultAsync(row => row.Id == id, token);
         if (question is null) return null;
-        if (question.Role != "user" || question.ReplyToMessageId != null || question.SelectedAttachmentIdsJson is null)
+        var selection = target.IsPerson ? question.ReferencedInteractionIdsJson : question.SelectedAttachmentIdsJson;
+        if (question.Role != "user" || question.ReplyToMessageId != null || selection is null)
             throw new NotFoundException();
         var reply = await messages.SingleOrDefaultAsync(row => row.ReplyToMessageId == id && row.Role == "assistant", token);
-        return new SavedQuestion(question.ChatId, ToMessage(question, interactionId) with { CanRetry = reply is null }, question.SelectedAttachmentIdsJson,
-            reply is null ? null : ToMessage(reply, interactionId));
+        return new SavedQuestion(question.ChatId, ToMessage(question, target) with { CanRetry = reply is null }, selection,
+            reply is null ? null : ToMessage(reply, target));
     }
 
-    private static Message ToMessage(AnalysisConversationMessage row, Guid interactionId) =>
-        new(row.Id, interactionId, row.InteractionAnalysisId, row.Role, row.Content, row.CreatedAt, row.Provider,
+    private static Message ToMessage(AnalysisConversationMessage row, ChatTarget target) =>
+        new(row.Id, target.InteractionId, row.InteractionAnalysisId, row.Role, row.Content, row.CreatedAt, row.Provider,
             row.Model, row.ReplyToMessageId, LastFailureCode: row.LastFailureCode,
-            InputTokens: row.InputTokens, OutputTokens: row.OutputTokens);
+            InputTokens: row.InputTokens, OutputTokens: row.OutputTokens, PersonId: target.PersonId,
+            ReferencedInteractionIds: References(row.ReferencedInteractionIdsJson));
+
+    private static Guid[]? References(string? json) => json is null ? null : JsonSerializer.Deserialize<Guid[]>(json);
 
     public async Task RecordFailureAsync(Guid owner, Message question, AiFailure failure, CancellationToken cancellationToken)
     {
@@ -105,9 +129,10 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
         await database.LockAnalysisContextAsync(owner, cancellationToken);
         var code = failure.ToString();
+        var chats = OwnedChats(database, owner, question.Target());
         await database.AnalysisConversationMessages.Where(row => row.Id == question.Id &&
-                row.Chat.InteractionId == question.InteractionId && row.Chat.Interaction!.UserProfileId == owner &&
-                row.Role == "user" && row.SelectedAttachmentIdsJson != null &&
+                chats.Any(chat => chat.Id == row.ChatId) &&
+                row.Role == "user" && (row.SelectedAttachmentIdsJson != null || row.ReferencedInteractionIdsJson != null) &&
                 !database.AnalysisConversationMessages.Any(reply => reply.ReplyToMessageId == row.Id))
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.LastFailureCode, code), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -132,7 +157,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         {
             await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
             await database.LockAnalysisContextAsync(owner, cancellationToken);
-            var current = await FindAsync(owner, question.Question.InteractionId, question.Question.Id, cancellationToken)
+            var current = await FindAsync(owner, question.Question.Target(), question.Question.Id, cancellationToken)
                 ?? throw new NotFoundException();
             if (current.ChatId != question.ChatId || current.Selection != question.Selection || current.Question.Content != question.Question.Content)
                 throw new AiProviderException(AiFailure.StaleContext);
@@ -143,7 +168,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             }
             if (current.Question.AnalysisId != question.Question.AnalysisId ||
                 current.Question.CreatedAt != question.Question.CreatedAt || reply.ReplyToMessageId != current.Question.Id ||
-                reply.InteractionId != current.Question.InteractionId || reply.Role != "assistant")
+                reply.Target() != current.Question.Target() || reply.Role != "assistant")
                 throw new AiProviderException(AiFailure.StaleContext);
             await verifyContext(cancellationToken);
             using var lease = await acquireLease(cancellationToken);
@@ -178,6 +203,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
     {
         Id = message.Id, ChatId = chatId, InteractionAnalysisId = message.AnalysisId, Role = message.Role,
         Content = message.Content, CreatedAt = message.CreatedAt, ReplyToMessageId = message.ReplyToMessageId,
+        ReferencedInteractionIdsJson = message.ReferencedInteractionIds is null ? null : JsonSerializer.Serialize(message.ReferencedInteractionIds),
         Provider = message.Provider, Model = message.Model, InputTokens = message.InputTokens, OutputTokens = message.OutputTokens
     };
 }

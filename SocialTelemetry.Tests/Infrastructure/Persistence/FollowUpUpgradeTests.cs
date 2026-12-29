@@ -78,7 +78,8 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
                 var usage = sqlite ? "20261227170213_ChatTokenUsage" : "20261227170210_ChatTokenUsage";
                 var compaction = sqlite ? "20261227230939_ChatCompaction" : "20261227230937_ChatCompaction";
                 var ownership = sqlite ? "20261228215531_ChatOwnershipAndJournal" : "20261228215528_ChatOwnershipAndJournal";
-                Assert.Equal(new[] { provenance, chat, retry, outcome, usage, compaction, ownership },
+                var references = sqlite ? "20261229012525_MessageInteractionReferences" : "20261229012520_MessageInteractionReferences";
+                Assert.Equal(new[] { provenance, chat, retry, outcome, usage, compaction, ownership, references },
                     await previous.Database.GetPendingMigrationsAsync(Cancellation));
                 await previous.GetService<IMigrator>().MigrateAsync(provenance, Cancellation);
                 var later = new InteractionAnalysis { Id = second, InteractionId = interaction, Summary = "Later" };
@@ -152,6 +153,7 @@ public abstract class FollowUpUpgradeContract<TFixture>(TFixture fixture) : ICla
             Assert.All(history, row =>
             {
                 Assert.Equal(interaction, row.ChatId);
+                Assert.Null(row.ReferencedInteractionIdsJson);
                 Assert.Null(row.LastFailureCode);
             });
             var newer = history.Single(row => row.Id == reply);

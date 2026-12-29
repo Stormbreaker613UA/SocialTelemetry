@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SocialTelemetry.Application.Contracts.AI;
 using SocialTelemetry.Application.Exceptions;
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using SocialTelemetry.Application.Features.Analysis.FollowUp.Compact;
 using SocialTelemetry.Application.Options;
 using SocialTelemetry.Domain.Interactions;
@@ -13,26 +14,29 @@ public sealed class ChatSummaryPersistence(AppDbContext database, IOptions<Analy
 {
     private readonly AnalysisOptions limits = options.Value;
 
-    public Task<ChatSummary?> ReadCurrentAsync(Guid owner, Guid interactionId, CancellationToken token) =>
-        database.ChatSummaries.AsNoTracking().SingleOrDefaultAsync(summary => summary.Chat.InteractionId == interactionId &&
-            summary.Chat.Interaction!.UserProfileId == owner && summary.Content.Length <= limits.ChatSummaryCharacters &&
+    public Task<ChatSummary?> ReadCurrentAsync(Guid owner, ChatTarget target, CancellationToken token)
+    {
+        var chats = FollowUpPersistence.OwnedChats(database, owner, target);
+        return database.ChatSummaries.AsNoTracking().SingleOrDefaultAsync(summary =>
+            chats.Any(chat => chat.Id == summary.ChatId) && summary.Content.Length <= limits.ChatSummaryCharacters &&
             database.AnalysisConversationMessages.Any(message => message.ChatId == summary.ChatId &&
                 message.Id == summary.ThroughMessageId && message.CreatedAt == summary.ThroughCreatedAt), token);
+    }
 
-    public async Task<SummarySource> SnapshotAsync(Guid owner, Guid interactionId, CancellationToken token)
+    public async Task<SummarySource> SnapshotAsync(Guid owner, ChatTarget target, CancellationToken token)
     {
         RequireCleanContext();
         await using var transaction = await database.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
-        var source = await ReadSourceAsync(owner, interactionId, token);
+        var source = await ReadSourceAsync(owner, target, token);
         await transaction.CommitAsync(token);
         return source;
     }
 
-    private async Task<SummarySource> ReadSourceAsync(Guid owner, Guid interactionId, CancellationToken token)
+    private async Task<SummarySource> ReadSourceAsync(Guid owner, ChatTarget target, CancellationToken token)
     {
-        var chatId = await database.Chats.Where(chat => chat.InteractionId == interactionId && chat.Interaction!.UserProfileId == owner)
+        var chatId = await FollowUpPersistence.OwnedChats(database, owner, target)
             .Select(chat => (Guid?)chat.Id).SingleOrDefaultAsync(token) ?? throw new NotFoundException();
-        var previous = await ReadCurrentAsync(owner, interactionId, token);
+        var previous = await ReadCurrentAsync(owner, target, token);
         var rows = database.AnalysisConversationMessages.AsNoTracking()
             .Where(row => row.ChatId == chatId);
         if (previous is not null)
@@ -42,21 +46,21 @@ public sealed class ChatSummaryPersistence(AppDbContext database, IOptions<Analy
             .Take(limits.HistoryPageSize + limits.ChatRecentMessages)
             .Select(row => new SourceMessage(row.Id, row.CreatedAt, row.Role,
                 row.Content.Length <= limits.ContextCharacters &&
-                (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == interactionId) ? row.Content : null,
-                row.Role == "user" && row.SelectedAttachmentIdsJson != null &&
+                (row.InteractionAnalysisId == null || row.InteractionAnalysis!.InteractionId == target.InteractionId) ? row.Content : null,
+                row.Role == "user" && (row.SelectedAttachmentIdsJson != null || row.ReferencedInteractionIdsJson != null) &&
                 !database.AnalysisConversationMessages.Any(reply => reply.ReplyToMessageId == row.Id &&
                     reply.ChatId == chatId && reply.Role == "assistant")))
             .ToListAsync(token);
         return new SummarySource(chatId, previous, page);
     }
 
-    public async Task ReplaceAsync(Guid owner, Guid interactionId, ChatSummary summary, Func<SummarySource, bool> stillCurrent,
+    public async Task ReplaceAsync(Guid owner, ChatTarget target, ChatSummary summary, Func<SummarySource, bool> stillCurrent,
         Func<CancellationToken, Task<IAiExecutionLease>> acquireLease, CancellationToken token)
     {
         RequireCleanContext();
         await using var transaction = await database.Database.BeginTransactionAsync(token);
         await database.LockAnalysisContextAsync(owner, token);
-        var source = await ReadSourceAsync(owner, interactionId, token);
+        var source = await ReadSourceAsync(owner, target, token);
         if (source.ChatId != summary.ChatId || !stillCurrent(source)) throw new AiProviderException(AiFailure.StaleContext);
         using var lease = await acquireLease(token);
         RequireCleanContext();

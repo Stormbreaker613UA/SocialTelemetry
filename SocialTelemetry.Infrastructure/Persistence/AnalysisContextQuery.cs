@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using SocialTelemetry.Application.Contracts.AI.Models;
 using SocialTelemetry.Application.Features.Analysis;
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using SocialTelemetry.Application.Options;
 using SocialTelemetry.Domain.Interactions;
 using SocialTelemetry.Domain.People;
@@ -15,7 +16,7 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
         int characterLimit, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         // Keep the boundary row in order, but don't fetch an oversized body or skip over it.
-        var rows = FollowUpPersistence.NewestOwned(database, owner, interactionId).Take(take)
+        var rows = FollowUpPersistence.NewestOwned(database, owner, ChatTarget.Situation(interactionId)).Take(take)
             .Select(row => new
             {
                 row.Role,
@@ -85,6 +86,31 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
             previous.UserThoughts, previous.OccurredAt,
             previous.Participants.OrderBy(participant => participant.PersonId).Select(participant => participant.PersonId).ToList()))
             .ToListAsync(cancellationToken));
+    }
+
+    public async Task<BoundedContextRead<IReadOnlyList<AdvisorSituation>>> AdvisorSituationsAsync(Guid owner,
+        Guid personId, Guid[] requested, AnalysisOptions limits, CancellationToken token)
+    {
+        var candidates = database.Interactions.AsNoTracking().Where(row => row.UserProfileId == owner &&
+            row.Participants.Any(member => member.PersonId == personId) &&
+            !row.Participants.Any(member => member.Person.UserProfileId != owner));
+        var page = candidates.Where(row => row.Participants.Count <= limits.Participants &&
+                row.Title.Length <= limits.InteractionTitleCharacters && row.Description.Length <= limits.InteractionDescriptionCharacters &&
+                (row.OutcomeSummary == null || row.OutcomeSummary.Length <= limits.OutcomeSummaryCharacters) &&
+                (row.OutcomeConclusions == null || row.OutcomeConclusions.Length <= limits.OutcomeConclusionsCharacters) &&
+                !row.Participants.Any(member => member.Person.DisplayName.Length > limits.ProfileFieldCharacters))
+            .OrderByDescending(row => requested.Contains(row.Id))
+            .ThenByDescending(row => row.OccurredAt).ThenBy(row => row.Id).Take(limits.PreviousInteractions);
+        var results = await page.Select(row => new AdvisorSituation(row.Id, row.Title, row.OccurredAt, row.Description,
+            row.OutcomeSummary, row.OutcomeConclusions, row.OutcomeSavedAt, row.Participants.OrderBy(member => member.PersonId)
+                .Select(member => new AdvisorParticipant(member.PersonId, member.Person.DisplayName)).ToList()))
+            .ToListAsync(token);
+        if (requested.Except(results.Select(row => row.Id)).Any())
+        {
+            var accessible = await candidates.CountAsync(row => requested.Contains(row.Id), token);
+            return new(accessible == requested.Length, null);
+        }
+        return new(false, results);
     }
 
     public async Task<BoundedContextRead<IReadOnlyList<AnalysisFact>>> FactsAsync(Guid owner, Guid personId, AnalysisOptions limits, CancellationToken cancellationToken)

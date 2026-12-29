@@ -825,13 +825,13 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
     {
         private readonly FollowUpPersistence inner = new(database);
 
-        public Task<IReadOnlyList<Message>> ReadNewestAsync(Guid owner, Guid interactionId, int offset, int take,
+        public Task<IReadOnlyList<Message>> ReadNewestAsync(Guid owner, ChatTarget target, int offset, int take,
             int characterLimit, CancellationToken token, Guid? excludeQuestion = null) =>
-            inner.ReadNewestAsync(owner, interactionId, offset, take, characterLimit, token, excludeQuestion);
+            inner.ReadNewestAsync(owner, target, offset, take, characterLimit, token, excludeQuestion);
 
-        public Task<SavedQuestion> PrepareAsync(Guid owner, Guid interactionId, Guid messageId, QuestionInput? input,
+        public Task<SavedQuestion> PrepareAsync(Guid owner, ChatTarget target, Guid messageId, QuestionInput? input,
             Func<CancellationToken, Task> validate, CancellationToken token) =>
-            inner.PrepareAsync(owner, interactionId, messageId, input, validate, token);
+            inner.PrepareAsync(owner, target, messageId, input, validate, token);
 
         public Task RecordFailureAsync(Guid owner, Message question, AiFailure failure, CancellationToken token) =>
             inner.RecordFailureAsync(owner, question, failure, token);

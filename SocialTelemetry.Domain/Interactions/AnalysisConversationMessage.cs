@@ -7,6 +7,7 @@ public sealed class AnalysisConversationMessage
     public Guid? InteractionAnalysisId { get; set; }
     public Guid? ReplyToMessageId { get; set; }
     public string? SelectedAttachmentIdsJson { get; set; }
+    public string? ReferencedInteractionIdsJson { get; set; }
     public string? LastFailureCode { get; set; }
     public string Role { get; set; } = string.Empty;
     public string Content { get; set; } = string.Empty;

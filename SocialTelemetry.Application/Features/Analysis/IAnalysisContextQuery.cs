@@ -12,8 +12,15 @@ public sealed record TranscriptEvidence(string? Text, Guid Version, TranscriptRe
     DateTimeOffset? ReviewedAt, string SourceStorageKey, string SourceSha256,
     string? Provider, string? Model, string? TranscriptionVersion);
 
+public sealed record AdvisorParticipant(Guid Id, string DisplayName);
+public sealed record AdvisorSituation(Guid Id, string Title, DateTimeOffset OccurredAt, string Description,
+    string? OutcomeSummary, string? OutcomeConclusions, DateTimeOffset? OutcomeSavedAt,
+    IReadOnlyList<AdvisorParticipant> Participants);
+
 public interface IAnalysisContextQuery
 {
+    Task<BoundedContextRead<IReadOnlyList<AdvisorSituation>>> AdvisorSituationsAsync(Guid owner, Guid personId,
+        Guid[] requested, AnalysisOptions limits, CancellationToken token);
     IAsyncEnumerable<AnalysisChatMessage> NewestChatAsync(Guid owner, Guid interactionId, int take,
         int characterLimit, CancellationToken cancellationToken);
     Task<BoundedContextRead<Interaction>> InteractionAsync(Guid owner, Guid interactionId, AnalysisOptions limits, CancellationToken cancellationToken);

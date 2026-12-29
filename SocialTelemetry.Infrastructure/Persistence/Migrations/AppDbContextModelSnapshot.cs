@@ -333,6 +333,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.Property<string>("Provider")
                         .HasColumnType("text");
 
+                    b.Property<string>("ReferencedInteractionIdsJson")
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("uuid");
 

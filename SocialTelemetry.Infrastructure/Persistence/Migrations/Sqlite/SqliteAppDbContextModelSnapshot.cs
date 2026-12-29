@@ -372,6 +372,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
                     b.Property<string>("Provider")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ReferencedInteractionIdsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("TEXT");
 

@@ -8,8 +8,8 @@ public sealed record SummarySource(Guid ChatId, ChatSummary? Previous, IReadOnly
 
 public interface IChatSummaryPersistence
 {
-    Task<ChatSummary?> ReadCurrentAsync(Guid owner, Guid interactionId, CancellationToken token);
-    Task<SummarySource> SnapshotAsync(Guid owner, Guid interactionId, CancellationToken token);
-    Task ReplaceAsync(Guid owner, Guid interactionId, ChatSummary summary, Func<SummarySource, bool> stillCurrent,
+    Task<ChatSummary?> ReadCurrentAsync(Guid owner, ChatTarget target, CancellationToken token);
+    Task<SummarySource> SnapshotAsync(Guid owner, ChatTarget target, CancellationToken token);
+    Task ReplaceAsync(Guid owner, ChatTarget target, ChatSummary summary, Func<SummarySource, bool> stillCurrent,
         Func<CancellationToken, Task<IAiExecutionLease>> acquireLease, CancellationToken token);
 }
