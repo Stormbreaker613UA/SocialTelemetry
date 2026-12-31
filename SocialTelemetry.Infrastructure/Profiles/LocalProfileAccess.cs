@@ -22,6 +22,8 @@ public sealed class LocalProfileAccess(LocalProfileSelectionService selector, Lo
     public Task<bool> RootExistsAsync(Guid owner, OwnershipRoot root, Guid id, CancellationToken cancellationToken) =>
         root switch
         {
+            OwnershipRoot.GeneralChat => database.Chats.AsNoTracking()
+                .AnyAsync(chat => chat.Id == id && chat.UserProfileId == owner, cancellationToken),
             OwnershipRoot.PersonGroup => database.PersonGroups.AsNoTracking()
                 .AnyAsync(group => group.Id == id && group.UserProfileId == owner, cancellationToken),
             OwnershipRoot.Person => database.People.AsNoTracking()

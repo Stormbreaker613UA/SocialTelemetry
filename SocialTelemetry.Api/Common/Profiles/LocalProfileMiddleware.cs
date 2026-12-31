@@ -18,7 +18,7 @@ public sealed class LocalProfileMiddleware(RequestDelegate next)
         path == "/local-access/protection" || path == "/local-access/password" ||
         path == "/local-access/recovery-code" || path == "/local-access/activity" ||
         path.StartsWithSegments("/person-groups") || path.StartsWithSegments("/people") || path.StartsWithSegments("/interactions") ||
-        path.StartsWithSegments("/analyses") ||
+        path.StartsWithSegments("/analyses") || path.StartsWithSegments("/advisor/chats") ||
         (path.StartsWithSegments("/ai-connection") && path != AiConnectionRoutes.CallbackPath);
 
     internal static bool IsLifecyclePath(PathString path)
@@ -82,6 +82,12 @@ public sealed class LocalProfileMiddleware(RequestDelegate next)
         // HTTP decodes only the route. Application authorizes the immutable owner/root pair;
         // each slice retains its existing child/parent/source checks.
         var segments = context.Request.Path.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries) ?? [];
+        if (context.Request.Path.StartsWithSegments("/advisor/chats") && segments.Length == 3 &&
+            Guid.TryParse(segments[2], out var chatId))
+        {
+            await authorizeRoot.ExecuteAsync(OwnershipRoot.GeneralChat, chatId, cancellationToken);
+            return;
+        }
         if (segments.Length < 2 || !Guid.TryParse(segments[1], out var id)) return;
         var segment = segments[0].ToLowerInvariant();
         OwnershipRoot? root = null;

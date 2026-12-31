@@ -13,6 +13,7 @@ using SocialTelemetry.Infrastructure.Profiles;
 using SocialTelemetry.Infrastructure.Runtime;
 using SocialTelemetry.Infrastructure.Storage;
 using SocialTelemetry.Infrastructure.Transcription;
+using GeneralChats = SocialTelemetry.Application.Features.GeneralChats;
 using FollowUp = SocialTelemetry.Application.Features.Analysis.FollowUp;
 using Outcome = SocialTelemetry.Application.Features.Interactions.Outcome;
 
@@ -224,6 +225,19 @@ public static class InfrastructureRegistration
             services.GetRequiredService<IOptions<UploadOptions>>().Value));
         services.AddScoped<SocialTelemetry.Application.Features.People.AddExternalConnection.Scenario>();
         services.AddScoped<SocialTelemetry.Application.Features.People.Archive.Scenario>();
+        services.AddScoped<GeneralChats.IGeneralChatPersistence, GeneralChatPersistence>();
+        services.AddScoped<GeneralChats.List.Scenario>(services => new(
+            services.GetRequiredService<GeneralChats.IGeneralChatPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
+        services.AddScoped<GeneralChats.Get.Scenario>();
+        services.AddScoped<GeneralChats.Create.Scenario>(services => new(
+            services.GetRequiredService<GeneralChats.IGeneralChatPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
+        services.AddScoped<GeneralChats.Rename.Scenario>(services => new(
+            services.GetRequiredService<GeneralChats.IGeneralChatPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
+        services.AddScoped<GeneralChats.Delete.Scenario>();
+
         services.AddScoped<SocialTelemetry.Application.Features.PersonGroups.IPersonGroupsPersistence, PersonGroupsPersistence>();
         services.AddScoped<SocialTelemetry.Application.Features.PersonGroups.List.Scenario>();
         services.AddScoped<SocialTelemetry.Application.Features.PersonGroups.Get.Scenario>();

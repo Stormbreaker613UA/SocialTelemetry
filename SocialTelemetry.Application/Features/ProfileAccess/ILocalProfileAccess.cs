@@ -2,7 +2,7 @@ using SocialTelemetry.Application.Contracts.Profiles;
 
 namespace SocialTelemetry.Application.Features.ProfileAccess;
 
-public enum OwnershipRoot { Person, Interaction, PersonGroup, Analysis }
+public enum OwnershipRoot { Person, Interaction, PersonGroup, Analysis, GeneralChat }
 public sealed record ResolvedProfile(LocalProfileBinding Binding, CancellationToken Lifetime);
 
 public interface ILocalProfileAccess : ILocalProfileAdmission

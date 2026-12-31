@@ -12,6 +12,19 @@ public sealed partial class AppDbContext
     internal IQueryable<Chat> OwnedChats(Guid owner) => Chats.Where(chat =>
         chat.UserProfileId == owner || chat.Person!.UserProfileId == owner || chat.Interaction!.UserProfileId == owner);
 
+    internal async Task DeleteGeneralChatAsync(Guid owner, Guid chatId, CancellationToken token)
+    {
+        // Recheck admission and the durable cascade before deleting only the parent via SQL.
+        await LockAnalysisContextAsync(owner, token);
+        var chat = Chats.Where(row => row.Id == chatId && row.UserProfileId == owner);
+        await RefuseInvalidChatCascadeAsync(chat.Select(row => row.Id), [],
+            chat.Where(row => row.InteractionId != null).Select(row => row.InteractionId!.Value), token);
+        if (!ChangeTracker.AutoDetectChangesEnabled) throw new ConflictException();
+        RequireCleanLifecycleScope();
+        if (await chat.ExecuteDeleteAsync(token) != 1) throw new NotFoundException();
+        await RecordCommittedActivityAsync(token);
+    }
+
     private async Task RefuseInvalidChatCascadeAsync(IQueryable<Guid> chats, Guid[] analyses,
         IQueryable<Guid> situations, CancellationToken token)
     {

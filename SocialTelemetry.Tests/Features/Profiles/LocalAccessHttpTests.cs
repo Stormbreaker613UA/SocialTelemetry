@@ -59,7 +59,11 @@ public abstract class LocalAccessHttpTestsContract<TFixture>(TFixture fixture) :
         using (var read = await client.GetAsync("/user-profile", Cancellation)) Assert.Equal(HttpStatusCode.OK, read.StatusCode);
         using (var group = await client.PostAsJsonAsync("/person-groups", new { Name = "Admitted" }, Cancellation))
             Assert.Equal(HttpStatusCode.Created, group.StatusCode);
+        using (var chat = await client.PostAsJsonAsync("/advisor/chats", new { Title = "Admitted" }, Cancellation))
+            Assert.Equal(HttpStatusCode.Created, chat.StatusCode);
         client.DefaultRequestHeaders.Remove("X-SocialTelemetry-CSRF");
+        using (var rejected = await client.PostAsJsonAsync("/advisor/chats", new { Title = "Forbidden" }, Cancellation))
+            Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
         using (var rejected = await client.PostAsJsonAsync("/person-groups", new { Name = "Forbidden" }, Cancellation))
             Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
         using (var rejected = await client.PutAsJsonAsync($"/people/{Guid.NewGuid()}/favorite", new { IsFavorite = true }, Cancellation))
@@ -77,10 +81,12 @@ public abstract class LocalAccessHttpTestsContract<TFixture>(TFixture fixture) :
         await SetCsrfAsync(client);
         client.DefaultRequestHeaders.Add("Origin", "https://foreign.example");
         using (var rejected = await client.GetAsync("/user-profile", Cancellation)) Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+        using (var rejected = await client.GetAsync("/advisor/chats", Cancellation)) Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
         client.DefaultRequestHeaders.Remove("Origin");
         using (var locked = await client.PostAsJsonAsync("/local-access/lock", new { UserProfileId = owner }, Cancellation)) Assert.Equal(HttpStatusCode.OK, locked.StatusCode);
         await SetSelectionHeadersAsync(application.Services, client, owner);
         using (var denied = await client.GetAsync("/user-profile", Cancellation)) Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using (var denied = await client.GetAsync("/advisor/chats", Cancellation)) Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
         using (var denied = await client.GetAsync("/person-groups", Cancellation)) Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
 
         using var insecure = application.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("http://localhost"), AllowAutoRedirect = false });
