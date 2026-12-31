@@ -31,7 +31,7 @@ public sealed partial class Scenario
         IReadOnlyList<AnalysisEvidence> evidence = [];
         IReadOnlyList<AiImageInput> images = [];
         if (question.AttachmentIds is { Length: > 0 } files)
-            (evidence, images) = await contextBuilder.LoadEvidenceAsync(owner, chatId, files, token, personId);
+            (evidence, images) = await contextBuilder.LoadEvidenceAsync(owner, chatId, files, token, ChatTarget.Person(personId));
 
         var hypotheses = new List<AnalysisInference>();
         var contact = new AnalysisPerson(person.Id, person.DisplayName, person.Age, person.Gender, person.Description,

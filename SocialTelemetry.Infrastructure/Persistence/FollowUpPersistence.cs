@@ -48,7 +48,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             row.Role == "user" && (row.SelectedAttachmentIdsJson != null || row.ReferencedInteractionIdsJson != null) &&
                 !database.AnalysisConversationMessages.Any(answer => answer.ReplyToMessageId == row.Id && answer.ChatId == row.ChatId),
             row.LastFailureCode, row.InputTokens, row.OutputTokens, target.PersonId, References(row.ReferencedInteractionIdsJson),
-            target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null, target.GeneralChatId,
+            AdvisorAttachments(target.InteractionId == null, row.SelectedAttachmentIdsJson), target.GeneralChatId,
             target.GeneralChatId != null && excludeQuestion == null && row.Role == "assistant"
                 ? ReadSources(row.GeneralSourcesJson) : null))
             .ToListAsync(cancellationToken);
@@ -71,7 +71,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         if (existing is not null)
         {
             if (input is not null && (input.Content != existing.Question.Content || input.Selection != existing.Selection ||
-                !(existing.Question.AttachmentIds ?? []).SequenceEqual(References(input.PersonAttachmentIdsJson) ?? [])))
+                target.IsPerson && !(existing.Question.AttachmentIds ?? []).SequenceEqual(References(input.PersonAttachmentIdsJson) ?? [])))
                 throw new ConflictException();
             await transaction.CommitAsync(cancellationToken);
             return existing;
@@ -87,11 +87,12 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         var now = DateTimeOffset.UtcNow;
         var time = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
         if (previous >= time) time = previous.Value.AddMicroseconds(1);
+        var attachments = target.IsPerson ? input.PersonAttachmentIdsJson : input.Selection;
         var question = new Message(messageId, target.InteractionId, analysis, "user", input.Content, time, null, null, CanRetry: true,
             PersonId: target.PersonId, ReferencedInteractionIds: target.IsPerson ? References(input.Selection) : null,
-            AttachmentIds: References(input.PersonAttachmentIdsJson), GeneralChatId: target.GeneralChatId);
+            AttachmentIds: AdvisorAttachments(target.InteractionId == null, attachments), GeneralChatId: target.GeneralChatId);
         var entity = ToEntity(question, chatId);
-        entity.SelectedAttachmentIdsJson = target.IsPerson ? input.PersonAttachmentIdsJson : input.Selection;
+        entity.SelectedAttachmentIdsJson = attachments;
         RequireCleanContext();
         var newChat = chat is null ? new Chat { Id = chatId, PersonId = target.Id } : null;
         if (newChat is not null) entity.Chat = newChat;
@@ -134,7 +135,7 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             row.Model, row.ReplyToMessageId, LastFailureCode: row.LastFailureCode,
             InputTokens: row.InputTokens, OutputTokens: row.OutputTokens, PersonId: target.PersonId,
             ReferencedInteractionIds: References(row.ReferencedInteractionIdsJson),
-            AttachmentIds: target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null, GeneralChatId: target.GeneralChatId,
+            AttachmentIds: AdvisorAttachments(target.InteractionId == null, row.SelectedAttachmentIdsJson), GeneralChatId: target.GeneralChatId,
             Sources: target.GeneralChatId.HasValue && row.Role == "assistant" ? ReadSources(row.GeneralSourcesJson) : null);
 
     private static MessageSource[]? ReadSources(string? json) =>
@@ -169,6 +170,13 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
                 list[index] = source with { Available = available.Contains(new { source.Kind, source.Id }) };
             }
         }
+    }
+
+    private static Guid[]? AdvisorAttachments(bool advisor, string? json)
+    {
+        // General questions without files already store an empty selection for replay.
+        if (!advisor) return null;
+        return References(json) is { Length: > 0 } ids ? ids : null;
     }
 
     private static Guid[]? References(string? json) => json is null ? null : JsonSerializer.Deserialize<Guid[]>(json);

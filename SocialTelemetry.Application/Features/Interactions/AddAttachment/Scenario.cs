@@ -1,3 +1,4 @@
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using SocialTelemetry.Application.Contracts.Profiles;
 using SocialTelemetry.Application.Contracts.Storage;
 using SocialTelemetry.Application.Contracts.Transcription;
@@ -11,20 +12,25 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
     IAttachmentStorage storage, UploadOptions options, AnalysisOptions analysis)
 {
     public Task<InteractionAttachment> ExecuteAsync(Input request, CancellationToken cancellationToken) =>
-        UploadAsync(request.InteractionId, null, request.Type, request.TextContent, request.File, cancellationToken);
+        UploadAsync(ChatTarget.Situation(request.InteractionId), request.Type, request.TextContent, request.File, cancellationToken);
 
-    public Task<InteractionAttachment> UploadPersonFileAsync(Guid personId, AttachmentType type, UploadFile? file,
-        CancellationToken cancellationToken) => UploadAsync(null, personId, type, null, file, cancellationToken);
+    public Task<InteractionAttachment> UploadAdvisorFileAsync(ChatTarget target, AttachmentType type, UploadFile? file,
+        CancellationToken cancellationToken)
+    {
+        if (target.Kind is not (ChatKind.Person or ChatKind.General)) throw new InvalidInputException();
+        return UploadAsync(target, type, null, file, cancellationToken);
+    }
 
-    private async Task<InteractionAttachment> UploadAsync(Guid? interactionId, Guid? personId, AttachmentType type,
+    private async Task<InteractionAttachment> UploadAsync(ChatTarget target, AttachmentType type,
         string? textContent, UploadFile? upload, CancellationToken cancellationToken)
     {
         var ownerId = operation.RequireOwner();
+        var advisor = target.Kind != ChatKind.Situation;
         using var admission = await operation.EnterAsync(cancellationToken);
         cancellationToken = admission.CancellationToken;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Lifetime);
         cancellationToken = lifetime.Token;
-        if (!Enum.IsDefined(type) || personId.HasValue && type is not (AttachmentType.Image or AttachmentType.Screenshot or AttachmentType.Audio))
+        if (!Enum.IsDefined(type) || advisor && type is not (AttachmentType.Image or AttachmentType.Screenshot or AttachmentType.Audio))
             throw new FeatureValidationException("Attachment type is not supported.");
         if (type == AttachmentType.Text)
         {
@@ -33,19 +39,19 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         }
         else if (upload is null || upload.Length == 0 || textContent is not null)
             throw new FeatureValidationException("File attachments require a non-empty file and cannot include TextContent.");
-        var maximum = personId.HasValue && type != AttachmentType.Audio
+        var maximum = advisor && type != AttachmentType.Audio
             ? Math.Min(options.AttachmentMaxBytes, analysis.ImageBytes) : options.AttachmentMaxBytes;
         if (upload?.Length > maximum)
             throw new FeatureValidationException("Attachment files exceed the configured upload limit.");
 
-        var exists = personId is Guid person
-            ? await persistence.PersonExistsAsync(ownerId, person, cancellationToken)
-            : await persistence.InteractionExistsAsync(ownerId, interactionId!.Value, cancellationToken);
+        var exists = advisor
+            ? await persistence.AdvisorExistsAsync(ownerId, target, cancellationToken)
+            : await persistence.InteractionExistsAsync(ownerId, target.Id, cancellationToken);
         if (!exists) throw new NotFoundException();
         var attachment = new InteractionAttachment
         {
             Id = Guid.NewGuid(),
-            InteractionId = interactionId,
+            InteractionId = target.InteractionId,
             Type = type,
             Status = type == AttachmentType.Text ? AttachmentStatus.Ready : AttachmentStatus.Pending,
             TextContent = type == AttachmentType.Text ? textContent?.Trim() : null,
@@ -55,7 +61,7 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
         {
             await using var content = file.OpenRead();
             using var buffer = await ReadBoundedAsync(content, maximum, cancellationToken);
-            if (personId.HasValue)
+            if (advisor)
             {
                 var mime = file.MimeType?.Split(';', 2)[0].Trim().ToLowerInvariant();
                 var bytes = buffer.GetBuffer().AsSpan(0, (int)buffer.Length);
@@ -79,8 +85,8 @@ public sealed class Scenario(IAttachmentPersistence persistence, LocalProfileOpe
                 using var successfulMutation = await operation.EnterAsync(cancellationToken, userMutation: true);
                 await persistence.AddPendingAttachmentAsync(attachment, successfulMutation.CancellationToken);
             }
-            else if (personId is Guid contact)
-                await persistence.AddPendingPersonFileAsync(ownerId, contact, attachment, cancellationToken);
+            else if (advisor)
+                await persistence.AddPendingAdvisorFileAsync(ownerId, target, attachment, cancellationToken);
             else await persistence.AddPendingAttachmentAsync(attachment, cancellationToken);
             if (attachment.StorageKey is not null)
             {

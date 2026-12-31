@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SocialTelemetry.Application.Contracts.Storage;
 using SocialTelemetry.Application.Exceptions;
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using SocialTelemetry.Application.Features.Interactions;
 using SocialTelemetry.Domain.Interactions;
 using SocialTelemetry.Infrastructure.Storage;
@@ -13,22 +14,36 @@ public sealed class AttachmentPersistence(
     // Retain the existing technical event category across the physical relocation.
     private readonly ILogger logger = loggerFactory.CreateLogger("SocialTelemetry.Api.Features.Interactions.AddAttachment.Endpoint");
 
-    public Task<bool> PersonExistsAsync(Guid ownerId, Guid personId, CancellationToken cancellationToken) =>
-        database.People.AnyAsync(person => person.Id == personId && person.UserProfileId == ownerId, cancellationToken);
+    internal static IQueryable<InteractionAttachment> AdvisorFiles(AppDbContext database, Guid owner, ChatTarget target)
+    {
+        if (target.Kind is not (ChatKind.Person or ChatKind.General)) throw new NotFoundException();
+        var chats = FollowUpPersistence.OwnedChats(database, owner, target);
+        return database.InteractionAttachments.Where(file => chats.Any(chat => chat.Id == file.ChatId));
+    }
 
-    public async Task AddPendingPersonFileAsync(Guid ownerId, Guid personId, InteractionAttachment attachment,
+    public Task<bool> AdvisorExistsAsync(Guid ownerId, ChatTarget target, CancellationToken cancellationToken) =>
+        target.Kind switch
+        {
+            ChatKind.Person => database.People.AnyAsync(person => person.Id == target.Id && person.UserProfileId == ownerId, cancellationToken),
+            ChatKind.General => FollowUpPersistence.OwnedChats(database, ownerId, target).AnyAsync(cancellationToken),
+            _ => throw new NotFoundException()
+        };
+
+    public async Task AddPendingAdvisorFileAsync(Guid ownerId, ChatTarget target, InteractionAttachment attachment,
         CancellationToken cancellationToken)
     {
         if (!database.ChangeTracker.AutoDetectChangesEnabled) throw new ConflictException();
         database.RequireCleanLifecycleScope();
         await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
-        // Serialize lazy chat creation with the first question.
         await database.LockAnalysisContextAsync(ownerId, cancellationToken);
-        if (!await PersonExistsAsync(ownerId, personId, cancellationToken)) throw new NotFoundException();
-        var chatId = await database.Chats.Where(chat => chat.PersonId == personId)
+        if (target.Kind is not (ChatKind.Person or ChatKind.General)) throw new NotFoundException();
+        var chatId = await FollowUpPersistence.OwnedChats(database, ownerId, target)
             .Select(chat => (Guid?)chat.Id).SingleOrDefaultAsync(cancellationToken);
+        // Only a contact can start a chat with its first file.
+        if (chatId is null && (!target.IsPerson || !await AdvisorExistsAsync(ownerId, target, cancellationToken)))
+            throw new NotFoundException();
         database.RequireCleanLifecycleScope();
-        var created = chatId.HasValue ? null : new Chat { Id = Guid.NewGuid(), PersonId = personId };
+        var created = chatId.HasValue ? null : new Chat { Id = Guid.NewGuid(), PersonId = target.Id };
         attachment.ChatId = chatId ?? created!.Id;
         if (created is not null) database.Add(created);
         database.InteractionAttachments.Add(attachment);
@@ -156,7 +171,8 @@ public sealed class AttachmentPersistence(
                                                           existing.InteractionId == attachment.InteractionId &&
                                                           existing.ChatId == attachment.ChatId &&
                                                           (existing.Interaction!.UserProfileId == ownerId ||
-                                                           existing.Chat!.Person!.UserProfileId == ownerId) &&
+                                                           existing.Chat!.Person!.UserProfileId == ownerId ||
+                                                           existing.Chat!.UserProfileId == ownerId) &&
                                                           existing.StorageKey == attachment.StorageKey &&
                                                           existing.Type == attachment.Type &&
                                                           existing.MimeType == attachment.MimeType);

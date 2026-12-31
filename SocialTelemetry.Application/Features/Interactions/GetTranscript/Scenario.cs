@@ -7,10 +7,11 @@ namespace SocialTelemetry.Application.Features.Interactions.GetTranscript;
 
 public sealed class Scenario(ITranscriptPersistence persistence, LocalProfileOperation operation)
 {
-    public async Task<AttachmentTranscript> ExecuteAsync(Guid interactionId, Guid attachmentId, CancellationToken cancellationToken, Guid? personId = null)
+    public async Task<AttachmentTranscript> ExecuteAsync(Guid interactionId, Guid attachmentId, CancellationToken cancellationToken,
+        Guid? personId = null, Guid? generalChatId = null)
     {
         var ownerId = operation.RequireOwner();
-        var target = personId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(interactionId);
+        var target = ChatTarget.ForAttachment(interactionId, personId, generalChatId);
         using var admission = await operation.EnterAsync(cancellationToken);
         cancellationToken = admission.CancellationToken;
         var attachment = await persistence.LoadSourceAsync(ownerId, target, attachmentId, cancellationToken);

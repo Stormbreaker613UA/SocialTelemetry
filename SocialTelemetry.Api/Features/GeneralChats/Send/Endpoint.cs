@@ -14,6 +14,7 @@ public sealed class Request
     [RouteParam] public Guid ChatId { get; init; }
     public Guid MessageId { get; init; }
     public string? Question { get; init; }
+    public Guid[]? AttachmentIds { get; init; }
 }
 
 public sealed class Endpoint(Scenario scenario) : Endpoint<Request, Turn>
@@ -28,7 +29,7 @@ public sealed class Endpoint(Scenario scenario) : Endpoint<Request, Turn>
     public override async Task HandleAsync(Request request, CancellationToken cancellationToken)
     {
         if (HttpContext.Request.Query.Count != 0) throw new InvalidInputException();
-        var result = await scenario.AskGeneralAsync(request.ChatId, request.MessageId, request.Question, cancellationToken);
+        var result = await scenario.AskGeneralAsync(request.ChatId, request.MessageId, request.Question, cancellationToken, request.AttachmentIds);
         var transport = HttpContext.Features.Get<LocalProfileRequestTransport>()?.OriginalCancellation ?? cancellationToken;
         await Send.ResponseAsync(result.Turn, result.Replayed ? 200 : 201, transport);
     }

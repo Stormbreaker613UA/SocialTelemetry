@@ -9,11 +9,10 @@ namespace SocialTelemetry.Infrastructure.Persistence;
 public sealed class TranscriptPersistence(AppDbContext database) : ITranscriptPersistence
 {
     private IQueryable<InteractionAttachment> OwnedAttachments(Guid ownerId, ChatTarget target) =>
-        target.IsPerson
-            ? database.InteractionAttachments.Where(file => file.Chat!.PersonId == target.Id &&
-                file.Chat.Person!.UserProfileId == ownerId)
-            : database.InteractionAttachments.Where(file => target.InteractionId != null && file.InteractionId == target.InteractionId &&
-                file.Interaction!.UserProfileId == ownerId);
+        target.InteractionId is Guid interactionId
+            ? database.InteractionAttachments.Where(file => file.InteractionId == interactionId &&
+                file.Interaction!.UserProfileId == ownerId)
+            : AttachmentPersistence.AdvisorFiles(database, ownerId, target);
 
     public async Task<TranscriptSource> LoadSourceAsync(Guid ownerId, ChatTarget target, Guid attachmentId,
         CancellationToken cancellationToken) =>
@@ -38,7 +37,7 @@ public sealed class TranscriptPersistence(AppDbContext database) : ITranscriptPe
         try
         {
             await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
-            if (target.IsPerson)
+            if (target.InteractionId is null)
                 await database.LockAnalysisContextAsync(ownerId, cancellationToken);
             else
                 await database.LockAttachmentAnalysisContextAsync(attachmentId, target.Id, cancellationToken);

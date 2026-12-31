@@ -12,10 +12,11 @@ namespace SocialTelemetry.Application.Features.Interactions.TranscribeAttachment
 public sealed class Scenario(ITranscriptPersistence persistence, LocalProfileOperation operation, IAttachmentStorage storage,
     ISpeechToTextClient speech, UploadOptions uploads, TranscriptOptions transcripts)
 {
-    public async Task<TranscriptMutation> ExecuteAsync(Input request, CancellationToken cancellationToken, Guid? personId = null)
+    public async Task<TranscriptMutation> ExecuteAsync(Input request, CancellationToken cancellationToken,
+        Guid? personId = null, Guid? generalChatId = null)
     {
         var ownerId = operation.RequireOwner();
-        var target = personId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(request.InteractionId);
+        var target = ChatTarget.ForAttachment(request.InteractionId, personId, generalChatId);
         using var admission = await operation.EnterAsync(cancellationToken);
         cancellationToken = admission.CancellationToken;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operation.Lifetime);

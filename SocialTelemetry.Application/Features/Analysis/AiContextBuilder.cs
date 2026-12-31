@@ -1,3 +1,4 @@
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using SocialTelemetry.Application.Observability;
 using SocialTelemetry.Application.Options;
 using SocialTelemetry.Application.Contracts.Profiles;
@@ -112,13 +113,13 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
     }
 
     internal async Task<(IReadOnlyList<AnalysisEvidence> Evidence, IReadOnlyList<AiImageInput> Images)> LoadEvidenceAsync(
-        Guid owner, Guid parentId, IReadOnlyList<Guid>? selectedIds, CancellationToken cancellationToken, Guid? personId = null)
+        Guid owner, Guid parentId, IReadOnlyList<Guid>? selectedIds, CancellationToken cancellationToken, ChatTarget? advisor = null)
     {
         using var operation = SocialTelemetryTelemetry.Start("analysis.load_evidence", cancellationToken);
         if (selectedIds is not null && (selectedIds.Count > limits.EvidenceCount || selectedIds.Distinct().Count() != selectedIds.Count))
             throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
-        if (personId.HasValue && selectedIds is null) throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
-        var attachments = RequireRead(await query.AttachmentsAsync(owner, parentId, selectedIds, limits, cancellationToken, personId));
+        if (advisor.HasValue && selectedIds is null) throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
+        var attachments = RequireRead(await query.AttachmentsAsync(owner, parentId, selectedIds, limits, cancellationToken, advisor));
         if (attachments.Count > limits.EvidenceCount) throw new AiProviderException(AiFailure.EvidenceLimitExceeded);
         if (selectedIds is not null && attachments.Count != selectedIds.Count) throw new AiProviderException(AiFailure.InvalidEvidenceSelection);
         var evidence = new List<AnalysisEvidence>();
@@ -127,7 +128,7 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
         foreach (var attachment in attachments)
         {
             if (attachment.Status != AttachmentStatus.Ready) throw new AiProviderException(AiFailure.EvidenceNotReady);
-            if (personId.HasValue && attachment.Type is not (AttachmentType.Image or AttachmentType.Screenshot or AttachmentType.Audio))
+            if (advisor.HasValue && attachment.Type is not (AttachmentType.Image or AttachmentType.Screenshot or AttachmentType.Audio))
                 throw new AiProviderException(AiFailure.UnsupportedEvidence);
             if (attachment.Type == AttachmentType.Text)
             {
@@ -137,7 +138,7 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
             }
             if (attachment.Type == AttachmentType.Audio)
             {
-                evidence.Add(await LoadTranscriptEvidenceAsync(owner, attachment, parentId, personId, cancellationToken));
+                evidence.Add(await LoadTranscriptEvidenceAsync(owner, attachment, parentId, advisor, cancellationToken));
                 continue;
             }
             if (attachment.Type is not (AttachmentType.Image or AttachmentType.Screenshot))
@@ -168,10 +169,10 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
     }
 
     private async Task<AnalysisEvidence> LoadTranscriptEvidenceAsync(Guid owner, InteractionAttachment attachment,
-        Guid parentId, Guid? personId, CancellationToken cancellationToken)
+        Guid parentId, ChatTarget? advisor, CancellationToken cancellationToken)
     {
         var textLimit = Math.Min(limits.TextEvidenceCharacters, transcriptOptions.TextCharacters);
-        var transcript = CheckRead(await query.TranscriptAsync(owner, attachment.Id, parentId, textLimit, cancellationToken, personId));
+        var transcript = CheckRead(await query.TranscriptAsync(owner, attachment.Id, parentId, textLimit, cancellationToken, advisor));
         if (transcript is null || transcript.ReviewStatus != TranscriptReviewStatus.Reviewed ||
             transcript.ReviewedAt is null || transcript.Version == Guid.Empty || string.IsNullOrWhiteSpace(transcript.Text))
             throw new AiProviderException(AiFailure.TranscriptNotReady);
@@ -183,7 +184,7 @@ public sealed class AiContextBuilder(IAnalysisContextQuery query, IAttachmentSto
         // Audio bytes only establish freshness. Analysis receives normalized untrusted text and provenance.
         return new AnalysisEvidence(attachment.Id, AttachmentType.Audio, [new EvidenceMessage(transcript.Text)], null, null,
             new AnalysisTranscript(transcript.Version, transcript.ReviewStatus, transcript.ReviewedAt.Value,
-                personId.HasValue ? string.Empty : transcript.SourceStorageKey, digest, transcript.Provider, transcript.Model, transcript.TranscriptionVersion));
+                advisor.HasValue ? string.Empty : transcript.SourceStorageKey, digest, transcript.Provider, transcript.Model, transcript.TranscriptionVersion));
     }
 
     private async Task<string> ReadAudioDigestAsync(string storageKey, CancellationToken cancellationToken)

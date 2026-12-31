@@ -1,4 +1,5 @@
 using SocialTelemetry.Application.Contracts.AI.Models;
+using SocialTelemetry.Application.Features.Analysis.FollowUp;
 using SocialTelemetry.Application.Options;
 using SocialTelemetry.Domain.Interactions;
 using SocialTelemetry.Domain.People;
@@ -41,6 +42,6 @@ public interface IAnalysisContextQuery
     Task<BoundedContextRead<IReadOnlyList<AnalysisInteraction>>> HistoryAsync(Guid owner, Interaction interaction, IReadOnlyList<Guid> participantIds, AnalysisOptions limits, CancellationToken cancellationToken);
     Task<BoundedContextRead<IReadOnlyList<AnalysisFact>>> FactsAsync(Guid owner, Guid personId, AnalysisOptions limits, CancellationToken cancellationToken);
     Task<BoundedContextRead<IReadOnlyList<AnalysisInference>>> InferencesAsync(Guid owner, Guid personId, Guid[] sourceIds, AnalysisOptions limits, CancellationToken cancellationToken);
-    Task<BoundedContextRead<IReadOnlyList<InteractionAttachment>>> AttachmentsAsync(Guid owner, Guid parentId, IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken, Guid? personId = null);
-    Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid parentId, int textLimit, CancellationToken cancellationToken, Guid? personId = null);
+    Task<BoundedContextRead<IReadOnlyList<InteractionAttachment>>> AttachmentsAsync(Guid owner, Guid parentId, IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken, ChatTarget? advisor = null);
+    Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid parentId, int textLimit, CancellationToken cancellationToken, ChatTarget? advisor = null);
 }

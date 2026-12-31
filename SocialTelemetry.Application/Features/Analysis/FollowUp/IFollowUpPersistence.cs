@@ -15,6 +15,12 @@ public readonly record struct ChatTarget(Guid Id, ChatKind Kind)
     public static ChatTarget Situation(Guid id) => new(id, ChatKind.Situation);
     public static ChatTarget Person(Guid id) => new(id, ChatKind.Person);
     public static ChatTarget General(Guid id) => new(id, ChatKind.General);
+
+    public static ChatTarget ForAttachment(Guid interactionId, Guid? personId, Guid? generalChatId)
+    {
+        if (generalChatId is Guid chat) return General(chat);
+        return personId is Guid person ? Person(person) : Situation(interactionId);
+    }
 }
 
 public sealed record MessageSource(string Kind, Guid Id, string TitleSnapshot, bool Available = false);

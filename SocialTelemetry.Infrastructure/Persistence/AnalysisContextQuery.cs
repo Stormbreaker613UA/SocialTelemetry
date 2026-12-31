@@ -223,14 +223,15 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
             inference.Confidence, inference.SourceInteractionId)).ToListAsync(cancellationToken));
     }
 
+    private IQueryable<InteractionAttachment> OwnedFiles(Guid owner, Guid parentId, ChatTarget? advisor) =>
+        advisor is ChatTarget target
+            ? AttachmentPersistence.AdvisorFiles(database, owner, target).Where(file => file.ChatId == parentId)
+            : database.InteractionAttachments.Where(file => file.InteractionId == parentId && file.Interaction!.UserProfileId == owner);
+
     public async Task<BoundedContextRead<IReadOnlyList<InteractionAttachment>>> AttachmentsAsync(Guid owner, Guid parentId,
-        IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken, Guid? personId = null)
+        IReadOnlyList<Guid>? selectedIds, AnalysisOptions limits, CancellationToken cancellationToken, ChatTarget? advisor = null)
     {
-        var query = database.InteractionAttachments.AsNoTracking();
-        query = personId.HasValue
-            ? query.Where(attachment => attachment.ChatId == parentId && attachment.Chat!.PersonId == personId &&
-                attachment.Chat.Person!.UserProfileId == owner)
-            : query.Where(attachment => attachment.InteractionId == parentId && attachment.Interaction!.UserProfileId == owner);
+        var query = OwnedFiles(owner, parentId, advisor).AsNoTracking();
         query = selectedIds is null ? query.Where(attachment => attachment.Status == AttachmentStatus.Ready)
             : query.Where(attachment => selectedIds.Contains(attachment.Id));
         if (await query.AnyAsync(attachment => attachment.TextContent != null &&
@@ -240,13 +241,11 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
     }
 
     public async Task<BoundedContextRead<TranscriptEvidence>> TranscriptAsync(Guid owner, Guid attachmentId, Guid parentId,
-        int textLimit, CancellationToken cancellationToken, Guid? personId = null)
+        int textLimit, CancellationToken cancellationToken, ChatTarget? advisor = null)
     {
-        var query = database.AttachmentTranscripts.AsNoTracking().Where(row => row.AttachmentId == attachmentId);
-        query = personId.HasValue
-            ? query.Where(row => row.Attachment.ChatId == parentId && row.Attachment.Chat!.PersonId == personId &&
-                row.Attachment.Chat.Person!.UserProfileId == owner)
-            : query.Where(row => row.Attachment.InteractionId == parentId && row.Attachment.Interaction!.UserProfileId == owner);
+        var files = OwnedFiles(owner, parentId, advisor);
+        var query = database.AttachmentTranscripts.AsNoTracking().Where(row => row.AttachmentId == attachmentId &&
+            files.Any(file => file.Id == row.AttachmentId));
         if (await query.AnyAsync(transcript => (transcript.CorrectedText ?? transcript.GeneratedText ?? string.Empty).Length > textLimit, cancellationToken))
             return new(true, null);
         // Project only effective text; never materialize unused generated content.
