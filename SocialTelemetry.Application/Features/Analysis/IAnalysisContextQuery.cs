@@ -17,8 +17,13 @@ public sealed record AdvisorSituation(Guid Id, string Title, DateTimeOffset Occu
     string? OutcomeSummary, string? OutcomeConclusions, DateTimeOffset? OutcomeSavedAt,
     IReadOnlyList<AdvisorParticipant> Participants);
 
+public sealed record GeneralPreview(string Kind, Guid Id, string Title, string Excerpt, DateTimeOffset UpdatedOrOccurredAt,
+    string? ApprovedOutcome = null, IReadOnlyList<AdvisorParticipant>? Participants = null, Guid? PersonId = null);
+
 public interface IAnalysisContextQuery
 {
+    Task<IReadOnlyList<GeneralPreview>> GeneralPreviewsAsync(Guid owner, Guid[] requested, string[] keywords,
+        AnalysisOptions limits, CancellationToken token);
     Task<BoundedContextRead<IReadOnlyList<AdvisorSituation>>> AdvisorSituationsAsync(Guid owner, Guid personId,
         Guid[] requested, AnalysisOptions limits, CancellationToken token);
     IAsyncEnumerable<AnalysisChatMessage> NewestChatAsync(Guid owner, Guid interactionId, int take,

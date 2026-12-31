@@ -88,6 +88,56 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
             .ToListAsync(cancellationToken));
     }
 
+    public async Task<IReadOnlyList<GeneralPreview>> GeneralPreviewsAsync(Guid owner, Guid[] requested, string[] keywords,
+        AnalysisOptions limits, CancellationToken token)
+    {
+        var count = limits.PreviousInteractions;
+        var title = limits.InteractionTitleCharacters;
+        var excerpt = limits.OutcomeSummaryCharacters;
+        // Match whole words, not substrings of another name. Keep original case variants for SQLite.
+        var names = keywords.Select(word => $" {word} ").ToArray();
+        // Short names (e.g. Li) are valid contacts. Avoid matching ordinary articles in multi-word titles.
+        var words = keywords.Where(word => word.Length >= 3).Select(word => $" {word} ").ToArray();
+        var people = await database.People.AsNoTracking()
+            .Where(person => person.UserProfileId == owner && person.DisplayName.Length <= title &&
+                (requested.Contains(person.Id) || names.Any(word =>
+                    (" " + person.DisplayName.ToLower() + " ").Contains(word) ||
+                    (" " + person.DisplayName + " ").Contains(word))))
+            .OrderByDescending(person => requested.Contains(person.Id))
+            .ThenByDescending(person => person.UpdatedAt).ThenBy(person => person.Id).Take(count)
+            .Select(person => new GeneralPreview("person", person.Id, person.DisplayName,
+                (person.Notes ?? person.Description ?? "").Substring(0, excerpt), person.UpdatedAt, null, null, null))
+            .ToListAsync(token);
+
+        var contacts = people.Select(person => person.Id).ToArray();
+        var situations = await database.Interactions.AsNoTracking()
+            .Where(row => row.UserProfileId == owner && row.Title.Length <= title &&
+                row.Participants.Count <= limits.Participants &&
+                !row.Participants.Any(member => member.Person.UserProfileId != owner || member.Person.DisplayName.Length > title) &&
+                (requested.Contains(row.Id) || row.Participants.Any(member => contacts.Contains(member.PersonId)) ||
+                    words.Any(word => (" " + row.Title.ToLower() + " ").Contains(word) || (" " + row.Title + " ").Contains(word))))
+            .OrderByDescending(row => requested.Contains(row.Id))
+            .ThenByDescending(row => row.OccurredAt).ThenBy(row => row.Id).Take(count)
+            .Select(row => new GeneralPreview("situation", row.Id, row.Title, row.Description.Substring(0, excerpt),
+                row.OccurredAt, row.OutcomeSavedAt != null && row.OutcomeSummary != null
+                    ? row.OutcomeSummary.Substring(0, excerpt) : null,
+                row.Participants.OrderBy(member => member.PersonId)
+                    .Select(member => new AdvisorParticipant(member.PersonId, member.Person.DisplayName)).ToList(), null))
+            .ToListAsync(token);
+
+        var entries = await database.JournalEntries.AsNoTracking()
+            .Where(row => row.UserProfileId == owner && row.Title.Length <= title &&
+                (row.PersonId == null || row.Person!.UserProfileId == owner) &&
+                (requested.Contains(row.Id) || (row.PersonId != null && contacts.Contains(row.PersonId.Value)) ||
+                    words.Any(word => (" " + row.Title.ToLower() + " ").Contains(word) || (" " + row.Title + " ").Contains(word))))
+            .OrderByDescending(row => requested.Contains(row.Id))
+            .ThenByDescending(row => row.UpdatedAt).ThenBy(row => row.Id).Take(count)
+            .Select(row => new GeneralPreview("journalEntry", row.Id, row.Title, row.Content.Substring(0, excerpt),
+                row.UpdatedAt, null, null, row.PersonId))
+            .ToListAsync(token);
+        return [.. people, .. situations, .. entries];
+    }
+
     public async Task<BoundedContextRead<IReadOnlyList<AdvisorSituation>>> AdvisorSituationsAsync(Guid owner,
         Guid personId, Guid[] requested, AnalysisOptions limits, CancellationToken token)
     {
