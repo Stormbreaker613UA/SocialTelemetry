@@ -13,6 +13,7 @@ using SocialTelemetry.Infrastructure.Profiles;
 using SocialTelemetry.Infrastructure.Runtime;
 using SocialTelemetry.Infrastructure.Storage;
 using SocialTelemetry.Infrastructure.Transcription;
+using JournalEntries = SocialTelemetry.Application.Features.JournalEntries;
 using GeneralChats = SocialTelemetry.Application.Features.GeneralChats;
 using FollowUp = SocialTelemetry.Application.Features.Analysis.FollowUp;
 using Outcome = SocialTelemetry.Application.Features.Interactions.Outcome;
@@ -225,6 +226,19 @@ public static class InfrastructureRegistration
             services.GetRequiredService<IOptions<UploadOptions>>().Value));
         services.AddScoped<SocialTelemetry.Application.Features.People.AddExternalConnection.Scenario>();
         services.AddScoped<SocialTelemetry.Application.Features.People.Archive.Scenario>();
+        services.AddScoped<JournalEntries.IJournalEntryPersistence, JournalEntryPersistence>();
+        services.AddScoped<JournalEntries.List.Scenario>(services => new(
+            services.GetRequiredService<JournalEntries.IJournalEntryPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
+        services.AddScoped<JournalEntries.Get.Scenario>();
+        services.AddScoped<JournalEntries.Create.Scenario>(services => new(
+            services.GetRequiredService<JournalEntries.IJournalEntryPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
+        services.AddScoped<JournalEntries.Update.Scenario>(services => new(
+            services.GetRequiredService<JournalEntries.IJournalEntryPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
+            services.GetRequiredService<IOptions<AnalysisOptions>>().Value));
+        services.AddScoped<JournalEntries.Delete.Scenario>();
+
         services.AddScoped<GeneralChats.IGeneralChatPersistence, GeneralChatPersistence>();
         services.AddScoped<GeneralChats.List.Scenario>(services => new(
             services.GetRequiredService<GeneralChats.IGeneralChatPersistence>(), services.GetRequiredService<LocalProfileOperation>(),
