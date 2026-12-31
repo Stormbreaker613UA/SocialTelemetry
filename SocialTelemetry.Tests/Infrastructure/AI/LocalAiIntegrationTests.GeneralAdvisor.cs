@@ -38,6 +38,140 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
     }
 
     [Fact]
+    public async Task General_sources_snapshot_typed_matches_and_recheck_availability_on_replay()
+    {
+        var foreign = await SeedAsync();
+        var seed = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var entry = new JournalEntry { Id = seed.Interaction, UserProfileId = seed.Owner, Title = "Original journal title",
+            Content = "Not part of the reference" };
+        db.JournalEntries.Add(entry);
+        await db.SaveChangesAsync(Cancellation);
+
+        var request = new { messageId = Guid.NewGuid(), question = $"{seed.Person} {seed.Interaction}" };
+        var situation = $"[source:situation:{seed.Interaction}]";
+        using var server = new TextServer { Usage = (42, 0), FirstAnswer =
+            $"Visible answer\n{situation} [source:journalEntry:{entry.Id}] {situation} [source:person:{seed.Person}]" };
+        using var host = new LocalHost(fixture, server);
+        using var client = host.Client();
+        await SelectAsync(client, "local-a");
+        var path = GeneralPath(await CreateGeneralAsync(client));
+        using var response = await client.PostAsJsonAsync(path, request, Cancellation);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var turn = Assert.IsType<Turn>(await response.Content.ReadFromJsonAsync<Turn>(Cancellation));
+        Assert.Null(turn.Question.Sources);
+        Assert.Equal("Visible answer", turn.Reply.Content);
+        Assert.Equal(42, turn.Reply.InputTokens);
+        Assert.Equal(0, turn.Reply.OutputTokens);
+        var expected = new[]
+        {
+            new MessageSource("situation", seed.Interaction, "Synthetic conversation", true),
+            new MessageSource("journalEntry", entry.Id, entry.Title, true),
+            new MessageSource("person", seed.Person, "Synthetic participant", true)
+        };
+        Assert.Equal(expected, turn.Reply.Sources);
+        var stored = await db.AnalysisConversationMessages.AsNoTracking().SingleAsync(row => row.Id == turn.Reply.Id, Cancellation);
+        Assert.Equal(turn.Reply.Content, stored.Content);
+        using var snapshot = JsonDocument.Parse(stored.GeneralSourcesJson!);
+        Assert.Equal(3, snapshot.RootElement.GetArrayLength());
+        Assert.All(snapshot.RootElement.EnumerateArray(), source =>
+            Assert.Equal(new[] { "id", "kind", "titleSnapshot" }, source.EnumerateObject().Select(field => field.Name).Order()));
+        Assert.DoesNotContain(entry.Content, stored.GeneralSourcesJson);
+
+        var person = await db.People.SingleAsync(row => row.Id == seed.Person, Cancellation);
+        person.DisplayName = "Renamed";
+        db.JournalEntries.Remove(entry);
+        await db.SaveChangesAsync(Cancellation);
+        using var unused = new TextServer();
+        using var second = new LocalHost(fixture, unused);
+        using var reopened = second.Client();
+        expected[1] = expected[1] with { Available = false };
+        var history = await reopened.GetFromJsonAsync<History.Result>(path, Cancellation);
+        Assert.Equal(expected, history!.Messages[1].Sources);
+        Assert.Equal(turn.Reply.Content, history.Messages[1].Content);
+
+        // Reusing a deleted ID on another profile cannot make this source available.
+        db.JournalEntries.Add(new JournalEntry { Id = entry.Id, UserProfileId = foreign.Owner, Title = "Foreign replacement" });
+        await db.SaveChangesAsync(Cancellation);
+        using var replay = await reopened.PostAsJsonAsync(path, request, Cancellation);
+        using var retry = await reopened.PostAsJsonAsync($"{path}/{request.messageId}/retry", new { }, Cancellation);
+        foreach (var result in new[] { replay, retry })
+        {
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            var saved = Assert.IsType<Turn>(await result.Content.ReadFromJsonAsync<Turn>(Cancellation));
+            Assert.Equal(turn.Reply.Id, saved.Reply.Id);
+            Assert.Equal(expected, saved.Reply.Sources);
+            Assert.Equal(turn.Reply, saved.Reply with { Sources = turn.Reply.Sources });
+        }
+        Assert.Equal(1, server.Calls);
+        Assert.Equal(0, unused.Calls);
+    }
+
+    [Theory]
+    [InlineData("foreign")]
+    [InlineData("wrong-kind")]
+    [InlineData("malformed")]
+    [InlineData("only-marker")]
+    [InlineData("fragment-join")]
+    [InlineData("budget")]
+    public async Task General_sources_reject_unsupplied_or_invalid_markers_and_allow_plain_retry(string mode)
+    {
+        var foreign = await SeedAsync();
+        var seed = await SeedAsync();
+        var id = Guid.NewGuid();
+        var marker = mode switch
+        {
+            "foreign" => $"[source:person:{foreign.Person}]",
+            "wrong-kind" => $"[source:journalEntry:{seed.Person}]",
+            "malformed" => "[source:person:invalid",
+            "fragment-join" => $"[SoU[source:person:{seed.Person}]RcE:person:{foreign.Person}]",
+            "budget" => $"[source:journalEntry:{id}]",
+            _ => $"[source:person:{seed.Person}]"
+        };
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        if (mode == "budget")
+        {
+            db.JournalEntries.Add(new JournalEntry { Id = id, UserProfileId = seed.Owner,
+                Title = new string('Ж', 500), Content = new string('Ж', 500) });
+            await db.SaveChangesAsync(Cancellation);
+        }
+        using var server = new TextServer { FirstAnswer = mode == "only-marker" ? marker : $"Answer {marker}" };
+        using var host = new LocalHost(fixture, server, services =>
+            services.Configure<AnalysisOptions>(options => options.ContextCharacters = 16000));
+        using var client = host.Client();
+        await SelectAsync(client, "local-a");
+        var path = GeneralPath(await CreateGeneralAsync(client));
+        var question = mode == "budget" ? $"{id} {new string('Я', 1900)}" : seed.Person.ToString();
+        var messageId = Guid.NewGuid();
+        using var failure = await client.PostAsJsonAsync(path, new { messageId, question }, Cancellation);
+        Assert.Equal(HttpStatusCode.BadGateway, failure.StatusCode);
+        Assert.DoesNotContain(marker, await failure.Content.ReadAsStringAsync(Cancellation));
+        using var input = JsonDocument.Parse(server.Input!);
+        if (mode == "budget")
+            Assert.False(input.RootElement.TryGetProperty("journalPreviews", out _));
+        else
+            Assert.Contains(input.RootElement.GetProperty("journalPreviews").EnumerateArray(),
+                source => source.GetProperty("id").GetGuid() == seed.Person);
+        var page = await client.GetFromJsonAsync<History.Result>(path, Cancellation);
+        var pending = Assert.Single(page!.Messages);
+        Assert.Equal(messageId, pending.Id);
+        Assert.Equal("user", pending.Role);
+        Assert.Equal(question, pending.Content);
+        Assert.True(pending.CanRetry);
+        Assert.Equal("MalformedResponse", pending.LastFailureCode);
+        using var retry = await client.PostAsJsonAsync($"{path}/{messageId}/retry", new { }, Cancellation);
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        var turn = Assert.IsType<Turn>(await retry.Content.ReadFromJsonAsync<Turn>(Cancellation));
+        Assert.Equal(messageId, turn.Question.Id);
+        Assert.Null(turn.Reply.Sources);
+        Assert.Null(await db.AnalysisConversationMessages.Where(row => row.Id == turn.Reply.Id)
+            .Select(row => row.GeneralSourcesJson).SingleAsync(Cancellation));
+        Assert.Equal(2, server.Calls);
+    }
+
+    [Fact]
     public async Task General_detail_expands_only_explicit_supplied_sources_and_keeps_fact_attribution()
     {
         var seed = await SeedAsync();

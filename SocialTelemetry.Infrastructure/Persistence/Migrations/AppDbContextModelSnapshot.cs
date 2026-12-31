@@ -314,6 +314,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("GeneralSourcesJson")
+                        .HasColumnType("text");
+
                     b.Property<int?>("InputTokens")
                         .HasColumnType("integer");
 

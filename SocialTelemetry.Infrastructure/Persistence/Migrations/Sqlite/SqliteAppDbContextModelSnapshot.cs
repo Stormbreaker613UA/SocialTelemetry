@@ -353,6 +353,9 @@ namespace SocialTelemetry.Infrastructure.Persistence.Migrations.Sqlite
                     b.Property<long>("CreatedAt")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("GeneralSourcesJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<int?>("InputTokens")
                         .HasColumnType("INTEGER");
 

@@ -48,9 +48,12 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             row.Role == "user" && (row.SelectedAttachmentIdsJson != null || row.ReferencedInteractionIdsJson != null) &&
                 !database.AnalysisConversationMessages.Any(answer => answer.ReplyToMessageId == row.Id && answer.ChatId == row.ChatId),
             row.LastFailureCode, row.InputTokens, row.OutputTokens, target.PersonId, References(row.ReferencedInteractionIdsJson),
-            target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null, target.GeneralChatId))
+            target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null, target.GeneralChatId,
+            target.GeneralChatId != null && excludeQuestion == null && row.Role == "assistant"
+                ? ReadSources(row.GeneralSourcesJson) : null))
             .ToListAsync(cancellationToken);
         if (rows.Count == 0 && !await ExistsAsync(owner, target, cancellationToken)) throw new NotFoundException();
+        await ResolveAvailabilityAsync(owner, rows, cancellationToken);
         return rows;
     }
 
@@ -121,8 +124,9 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         if (question.Role != "user" || question.ReplyToMessageId != null || selection is null)
             throw new NotFoundException();
         var reply = await messages.SingleOrDefaultAsync(row => row.ReplyToMessageId == id && row.Role == "assistant", token);
-        return new SavedQuestion(question.ChatId, ToMessage(question, target) with { CanRetry = reply is null }, selection,
-            reply is null ? null : ToMessage(reply, target));
+        var answer = reply is null ? null : ToMessage(reply, target);
+        if (answer?.Sources is not null) await ResolveAvailabilityAsync(owner, [answer], token);
+        return new SavedQuestion(question.ChatId, ToMessage(question, target) with { CanRetry = reply is null }, selection, answer);
     }
 
     private static Message ToMessage(AnalysisConversationMessage row, ChatTarget target) =>
@@ -130,7 +134,42 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
             row.Model, row.ReplyToMessageId, LastFailureCode: row.LastFailureCode,
             InputTokens: row.InputTokens, OutputTokens: row.OutputTokens, PersonId: target.PersonId,
             ReferencedInteractionIds: References(row.ReferencedInteractionIdsJson),
-            AttachmentIds: target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null, GeneralChatId: target.GeneralChatId);
+            AttachmentIds: target.IsPerson ? References(row.SelectedAttachmentIdsJson) : null, GeneralChatId: target.GeneralChatId,
+            Sources: target.GeneralChatId.HasValue && row.Role == "assistant" ? ReadSources(row.GeneralSourcesJson) : null);
+
+    private static MessageSource[]? ReadSources(string? json) =>
+        json is null ? null : JsonSerializer.Deserialize<MessageSource[]>(json, JsonSerializerOptions.Web);
+
+    private async Task ResolveAvailabilityAsync(Guid owner, IReadOnlyList<Message> messages, CancellationToken token)
+    {
+        var lists = messages.Select(message => message.Sources).OfType<MessageSource[]>().ToArray();
+        if (lists.Length == 0) return;
+
+        Guid[] Ids(string kind) => lists.SelectMany(list => list).Where(source => source.Kind == kind)
+            .Select(source => source.Id).Distinct().ToArray();
+
+        var people = Ids("person");
+        var situations = Ids("situation");
+        var entries = Ids("journalEntry");
+        var available = await database.People.Where(row => people.Contains(row.Id) && row.UserProfileId == owner)
+            .Select(row => new { Kind = "person", row.Id })
+            .Concat(database.Interactions.Where(row => situations.Contains(row.Id) && row.UserProfileId == owner &&
+                    !row.Participants.Any(member => member.Person.UserProfileId != owner))
+                .Select(row => new { Kind = "situation", row.Id }))
+            .Concat(database.JournalEntries.Where(row => entries.Contains(row.Id) && row.UserProfileId == owner &&
+                    (row.PersonId == null || row.Person!.UserProfileId == owner))
+                .Select(row => new { Kind = "journalEntry", row.Id }))
+            .ToHashSetAsync(token);
+
+        foreach (var list in lists)
+        {
+            for (var index = 0; index < list.Length; index++)
+            {
+                var source = list[index];
+                list[index] = source with { Available = available.Contains(new { source.Kind, source.Id }) };
+            }
+        }
+    }
 
     private static Guid[]? References(string? json) => json is null ? null : JsonSerializer.Deserialize<Guid[]>(json);
 
@@ -216,6 +255,9 @@ public sealed class FollowUpPersistence(AppDbContext database) : IFollowUpPersis
         Id = message.Id, ChatId = chatId, InteractionAnalysisId = message.AnalysisId, Role = message.Role,
         Content = message.Content, CreatedAt = message.CreatedAt, ReplyToMessageId = message.ReplyToMessageId,
         ReferencedInteractionIdsJson = message.ReferencedInteractionIds is null ? null : JsonSerializer.Serialize(message.ReferencedInteractionIds),
+        // Availability belongs to the current read, never to the historical snapshot.
+        GeneralSourcesJson = message.Sources is null ? null : JsonSerializer.Serialize(
+            message.Sources.Select(source => new { source.Kind, source.Id, source.TitleSnapshot }), JsonSerializerOptions.Web),
         Provider = message.Provider, Model = message.Model, InputTokens = message.InputTokens, OutputTokens = message.OutputTokens
     };
 }

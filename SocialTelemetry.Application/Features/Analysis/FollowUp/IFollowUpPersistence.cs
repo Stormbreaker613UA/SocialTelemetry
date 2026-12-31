@@ -17,13 +17,16 @@ public readonly record struct ChatTarget(Guid Id, ChatKind Kind)
     public static ChatTarget General(Guid id) => new(id, ChatKind.General);
 }
 
+public sealed record MessageSource(string Kind, Guid Id, string TitleSnapshot, bool Available = false);
+
 public sealed record Message(Guid Id, Guid? InteractionId, Guid? AnalysisId, string Role, string Content, DateTimeOffset CreatedAt,
     string? Provider, string? Model, Guid? ReplyToMessageId = null, bool CanRetry = false, string? LastFailureCode = null,
     int? InputTokens = null, int? OutputTokens = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PersonId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? ReferencedInteractionIds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? AttachmentIds = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? GeneralChatId = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? GeneralChatId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MessageSource[]? Sources = null)
 {
     public ChatTarget Target()
     {
@@ -37,7 +40,8 @@ public sealed record Delivery(Turn Turn, bool Replayed);
 public sealed record QuestionInput(string Content, string Selection, string? PersonAttachmentIdsJson = null);
 public sealed record SavedQuestion(Guid ChatId, Message Question, string Selection, Message? Reply);
 public sealed record ConversationContext(string Input, Guid? AnalysisId, DateTimeOffset? LastMessageAt,
-    IReadOnlyList<AiImageInput> Images, Guid? SummaryVersion, Message? LastReply, Guid[]? SuppliedInteractions = null);
+    IReadOnlyList<AiImageInput> Images, Guid? SummaryVersion, Message? LastReply, Guid[]? SuppliedInteractions = null,
+    IReadOnlyList<GeneralPreview>? SuppliedPreviews = null);
 
 public interface IFollowUpPersistence
 {
