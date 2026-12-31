@@ -20,10 +20,16 @@ public sealed record AdvisorSituation(Guid Id, string Title, DateTimeOffset Occu
 public sealed record GeneralPreview(string Kind, Guid Id, string Title, string Excerpt, DateTimeOffset UpdatedOrOccurredAt,
     string? ApprovedOutcome = null, IReadOnlyList<AdvisorParticipant>? Participants = null, Guid? PersonId = null);
 
+public sealed record GeneralPreviewSelection(IReadOnlyList<GeneralPreview> Previews, IReadOnlySet<Guid> UniqueRequestedIds);
+
+public sealed record GeneralSituationDetail(string Description, string? UserThoughts, string? ApprovedConclusions);
+
 public interface IAnalysisContextQuery
 {
-    Task<IReadOnlyList<GeneralPreview>> GeneralPreviewsAsync(Guid owner, Guid[] requested, string[] keywords,
+    Task<GeneralPreviewSelection> GeneralPreviewsAsync(Guid owner, Guid[] requested, string[] keywords,
         AnalysisOptions limits, CancellationToken token);
+    Task<GeneralSituationDetail?> GeneralSituationAsync(Guid owner, Guid id, AnalysisOptions limits, CancellationToken token);
+    Task<string?> GeneralJournalContentAsync(Guid owner, Guid id, AnalysisOptions limits, CancellationToken token);
     Task<BoundedContextRead<IReadOnlyList<AdvisorSituation>>> AdvisorSituationsAsync(Guid owner, Guid personId,
         Guid[] requested, AnalysisOptions limits, CancellationToken token);
     IAsyncEnumerable<AnalysisChatMessage> NewestChatAsync(Guid owner, Guid interactionId, int take,

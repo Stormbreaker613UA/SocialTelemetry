@@ -88,7 +88,7 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
             .ToListAsync(cancellationToken));
     }
 
-    public async Task<IReadOnlyList<GeneralPreview>> GeneralPreviewsAsync(Guid owner, Guid[] requested, string[] keywords,
+    public async Task<GeneralPreviewSelection> GeneralPreviewsAsync(Guid owner, Guid[] requested, string[] keywords,
         AnalysisOptions limits, CancellationToken token)
     {
         var count = limits.PreviousInteractions;
@@ -98,11 +98,31 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
         var names = keywords.Select(word => $" {word} ").ToArray();
         // Short names (e.g. Li) are valid contacts. Avoid matching ordinary articles in multi-word titles.
         var words = keywords.Where(word => word.Length >= 3).Select(word => $" {word} ").ToArray();
-        var people = await database.People.AsNoTracking()
-            .Where(person => person.UserProfileId == owner && person.DisplayName.Length <= title &&
-                (requested.Contains(person.Id) || names.Any(word =>
-                    (" " + person.DisplayName.ToLower() + " ").Contains(word) ||
-                    (" " + person.DisplayName + " ").Contains(word))))
+        var eligiblePeople = database.People.AsNoTracking()
+            .Where(person => person.UserProfileId == owner && person.DisplayName.Length <= title);
+        var eligibleSituations = database.Interactions.AsNoTracking()
+            .Where(row => row.UserProfileId == owner && row.Title.Length <= title &&
+                row.Participants.Count <= limits.Participants &&
+                !row.Participants.Any(member => member.Person.UserProfileId != owner || member.Person.DisplayName.Length > title));
+        var eligibleEntries = database.JournalEntries.AsNoTracking()
+            .Where(row => row.UserProfileId == owner && row.Title.Length <= title &&
+                (row.PersonId == null || row.Person!.UserProfileId == owner));
+
+        // Each primary key occurs at most once per kind. Keep duplicates across kinds before paging.
+        var uniqueRequestedIds = new HashSet<Guid>();
+        if (requested.Length > 0)
+        {
+            var ids = await eligiblePeople.Where(row => requested.Contains(row.Id)).Select(row => row.Id)
+                .Concat(eligibleSituations.Where(row => requested.Contains(row.Id)).Select(row => row.Id))
+                .Concat(eligibleEntries.Where(row => requested.Contains(row.Id)).Select(row => row.Id))
+                .ToListAsync(token);
+            uniqueRequestedIds = ids.GroupBy(id => id).Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
+        }
+
+        var people = await eligiblePeople
+            .Where(person => requested.Contains(person.Id) || names.Any(word =>
+                (" " + person.DisplayName.ToLower() + " ").Contains(word) ||
+                (" " + person.DisplayName + " ").Contains(word)))
             .OrderByDescending(person => requested.Contains(person.Id))
             .ThenByDescending(person => person.UpdatedAt).ThenBy(person => person.Id).Take(count)
             .Select(person => new GeneralPreview("person", person.Id, person.DisplayName,
@@ -110,12 +130,9 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
             .ToListAsync(token);
 
         var contacts = people.Select(person => person.Id).ToArray();
-        var situations = await database.Interactions.AsNoTracking()
-            .Where(row => row.UserProfileId == owner && row.Title.Length <= title &&
-                row.Participants.Count <= limits.Participants &&
-                !row.Participants.Any(member => member.Person.UserProfileId != owner || member.Person.DisplayName.Length > title) &&
-                (requested.Contains(row.Id) || row.Participants.Any(member => contacts.Contains(member.PersonId)) ||
-                    words.Any(word => (" " + row.Title.ToLower() + " ").Contains(word) || (" " + row.Title + " ").Contains(word))))
+        var situations = await eligibleSituations
+            .Where(row => requested.Contains(row.Id) || row.Participants.Any(member => contacts.Contains(member.PersonId)) ||
+                words.Any(word => (" " + row.Title.ToLower() + " ").Contains(word) || (" " + row.Title + " ").Contains(word)))
             .OrderByDescending(row => requested.Contains(row.Id))
             .ThenByDescending(row => row.OccurredAt).ThenBy(row => row.Id).Take(count)
             .Select(row => new GeneralPreview("situation", row.Id, row.Title, row.Description.Substring(0, excerpt),
@@ -125,18 +142,36 @@ public sealed class AnalysisContextQuery(AppDbContext database) : IAnalysisConte
                     .Select(member => new AdvisorParticipant(member.PersonId, member.Person.DisplayName)).ToList(), null))
             .ToListAsync(token);
 
-        var entries = await database.JournalEntries.AsNoTracking()
-            .Where(row => row.UserProfileId == owner && row.Title.Length <= title &&
-                (row.PersonId == null || row.Person!.UserProfileId == owner) &&
-                (requested.Contains(row.Id) || (row.PersonId != null && contacts.Contains(row.PersonId.Value)) ||
-                    words.Any(word => (" " + row.Title.ToLower() + " ").Contains(word) || (" " + row.Title + " ").Contains(word))))
+        var entries = await eligibleEntries
+            .Where(row => requested.Contains(row.Id) || (row.PersonId != null && contacts.Contains(row.PersonId.Value)) ||
+                words.Any(word => (" " + row.Title.ToLower() + " ").Contains(word) || (" " + row.Title + " ").Contains(word)))
             .OrderByDescending(row => requested.Contains(row.Id))
             .ThenByDescending(row => row.UpdatedAt).ThenBy(row => row.Id).Take(count)
             .Select(row => new GeneralPreview("journalEntry", row.Id, row.Title, row.Content.Substring(0, excerpt),
                 row.UpdatedAt, null, null, row.PersonId))
             .ToListAsync(token);
-        return [.. people, .. situations, .. entries];
+        return new GeneralPreviewSelection([.. people, .. situations, .. entries], uniqueRequestedIds);
     }
+
+    public Task<GeneralSituationDetail?> GeneralSituationAsync(Guid owner, Guid id, AnalysisOptions limits, CancellationToken token) =>
+        database.Interactions.AsNoTracking()
+            .Where(row => row.Id == id && row.UserProfileId == owner &&
+                row.Participants.Count <= limits.Participants &&
+                !row.Participants.Any(member => member.Person.UserProfileId != owner) &&
+                row.Description.Length <= limits.InteractionDescriptionCharacters &&
+                (row.UserThoughts == null || row.UserThoughts.Length <= limits.UserThoughtsCharacters) &&
+                (row.OutcomeConclusions == null || row.OutcomeConclusions.Length <= limits.OutcomeConclusionsCharacters))
+            .Select(row => new GeneralSituationDetail(row.Description, row.UserThoughts,
+                row.OutcomeSavedAt != null ? row.OutcomeConclusions : null))
+            .SingleOrDefaultAsync(token);
+
+    public Task<string?> GeneralJournalContentAsync(Guid owner, Guid id, AnalysisOptions limits, CancellationToken token) =>
+        database.JournalEntries.AsNoTracking()
+            .Where(row => row.Id == id && row.UserProfileId == owner &&
+                (row.PersonId == null || row.Person!.UserProfileId == owner) &&
+                row.Content.Length <= limits.TextEvidenceCharacters)
+            .Select(row => row.Content)
+            .SingleOrDefaultAsync(token);
 
     public async Task<BoundedContextRead<IReadOnlyList<AdvisorSituation>>> AdvisorSituationsAsync(Guid owner,
         Guid personId, Guid[] requested, AnalysisOptions limits, CancellationToken token)

@@ -38,6 +38,194 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
     }
 
     [Fact]
+    public async Task General_detail_expands_only_explicit_supplied_sources_and_keeps_fact_attribution()
+    {
+        var seed = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var person = await db.People.SingleAsync(row => row.Id == seed.Person, Cancellation);
+        person.DisplayName = "Orchid";
+        person.Notes = "Observed";
+        person.HowWeMet = "Introduced yesterday";
+        var companion = new Person { Id = Guid.NewGuid(), UserProfileId = seed.Owner, DisplayName = "Companion",
+            Notes = "Unrequested companion notes" };
+        db.People.Add(companion);
+        var situation = await db.Interactions.SingleAsync(row => row.Id == seed.Interaction, Cancellation);
+        situation.Participants.Add(new() { PersonId = companion.Id });
+        situation.UserThoughts = "Personal thoughts";
+        situation.OutcomeSummary = "Decision";
+        situation.OutcomeConclusions = "Approved conclusion";
+        situation.OutcomeSavedAt = DateTimeOffset.UtcNow;
+        situation.OutcomeVersion = Guid.NewGuid();
+        db.PersonFacts.Add(new() { PersonId = person.Id, Value = "Confirmed knowledge" });
+        db.PersonInferences.Add(new() { PersonId = person.Id, SourceInteractionId = situation.Id,
+            Confidence = 0.5m, Value = "Possible explanation" });
+        var entry = new JournalEntry { UserProfileId = seed.Owner, PersonId = person.Id, Title = "Entry",
+            Content = new string('a', 510) + "Detail beyond excerpt" };
+        db.JournalEntries.Add(entry);
+        db.Add(ChatRow(seed.ChatId, "user", "Unrequested chat", 1));
+        await db.SaveChangesAsync(Cancellation);
+
+        using var server = new TextServer();
+        using var host = new LocalHost(fixture, server);
+        using var client = host.Client();
+        await SelectAsync(client, "local-a");
+        var chat = await CreateGeneralAsync(client);
+        await GeneralTurnAsync(client, chat, "Orchid?");
+        using var natural = JsonDocument.Parse(server.Input!);
+        Assert.Equal(3, natural.RootElement.GetProperty("journalPreviews").GetArrayLength());
+        Assert.False(natural.RootElement.TryGetProperty("journalDetails", out _));
+        Assert.DoesNotContain("Detail beyond excerpt", server.Input);
+
+        await GeneralTurnAsync(client, chat, $"{person.Id} {situation.Id} {entry.Id} {entry.Id}");
+        using var input = JsonDocument.Parse(server.Input!);
+        var details = input.RootElement.GetProperty("journalDetails").EnumerateArray().ToArray();
+        Assert.Equal(3, details.Length);
+        JsonElement Detail(string kind, Guid id) => Assert.Single(details, row =>
+            row.GetProperty("kind").GetString() == kind && row.GetProperty("id").GetGuid() == id);
+        var contact = Detail("person", person.Id);
+        Assert.Equal(person.HowWeMet, contact.GetProperty("howWeMet").GetString());
+        Assert.Equal("Confirmed knowledge", Assert.Single(contact.GetProperty("confirmedFacts").EnumerateArray())
+            .GetProperty("value").GetString());
+        var hypothesis = Assert.Single(contact.GetProperty("aiHypotheses").EnumerateArray());
+        Assert.Equal("Possible explanation", hypothesis.GetProperty("value").GetString());
+        Assert.Equal(situation.Id, hypothesis.GetProperty("sourceInteractionId").GetGuid());
+        var meeting = Detail("situation", situation.Id);
+        Assert.Equal(situation.UserThoughts, meeting.GetProperty("userThoughts").GetString());
+        Assert.Equal(situation.OutcomeConclusions, meeting.GetProperty("approvedConclusions").GetString());
+        var preview = Assert.Single(input.RootElement.GetProperty("journalPreviews").EnumerateArray(),
+            row => row.GetProperty("id").GetGuid() == situation.Id);
+        Assert.Equal(new[] { person.Id, companion.Id }.Order(), preview.GetProperty("participants").EnumerateArray()
+            .Select(row => row.GetProperty("id").GetGuid()).Order());
+        Assert.Equal(entry.Content, Detail("journalEntry", entry.Id).GetProperty("content").GetString());
+        Assert.DoesNotContain("Unrequested", server.Input);
+        Assert.Equal(2, server.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task General_detail_detects_collision_hidden_by_per_kind_limit(bool collisionDuringGeneration)
+    {
+        var seed = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var meeting = await db.Interactions.SingleAsync(row => row.Id == seed.Interaction, Cancellation);
+        meeting.UserThoughts = "Private situation marker";
+        var newer = new JournalEntry { UserProfileId = seed.Owner, Title = "Visible entry",
+            UpdatedAt = DateTimeOffset.UtcNow, Content = "Unique record" };
+        var hidden = new JournalEntry { UserProfileId = seed.Owner, Id = meeting.Id, Title = "Hidden entry",
+            UpdatedAt = newer.UpdatedAt.AddDays(-1), Content = "Hidden journal marker" };
+        db.JournalEntries.Add(newer);
+        if (!collisionDuringGeneration) db.JournalEntries.Add(hidden);
+        await db.SaveChangesAsync(Cancellation);
+
+        using var server = new TextServer { Pause = true };
+        using var host = new LocalHost(fixture, server, services =>
+            services.Configure<AnalysisOptions>(options => options.PreviousInteractions = 1));
+        using var client = host.Client();
+        await SelectAsync(client, "local-a");
+        var chat = await CreateGeneralAsync(client);
+        var request = new { messageId = Guid.NewGuid(), question = $"{meeting.Id} {newer.Id}" };
+        var pending = client.PostAsJsonAsync(GeneralPath(chat), request, Cancellation);
+        await server.Started.Task.WaitAsync(TimeSpan.FromSeconds(20), Cancellation);
+        try
+        {
+            using var input = JsonDocument.Parse(server.Input!);
+            var previews = input.RootElement.GetProperty("journalPreviews").EnumerateArray().ToArray();
+            Assert.Equal(2, previews.Length);
+            Assert.Contains(previews, row => row.GetProperty("kind").GetString() == "situation" &&
+                row.GetProperty("id").GetGuid() == meeting.Id);
+            Assert.Contains(previews, row => row.GetProperty("kind").GetString() == "journalEntry" &&
+                row.GetProperty("id").GetGuid() == newer.Id);
+            Assert.DoesNotContain(hidden.Content, server.Input);
+            var detail = Assert.Single(input.RootElement.GetProperty("journalDetails").EnumerateArray());
+            if (collisionDuringGeneration)
+            {
+                Assert.Equal(meeting.Id, detail.GetProperty("id").GetGuid());
+                Assert.Equal(meeting.UserThoughts, detail.GetProperty("userThoughts").GetString());
+                db.JournalEntries.Add(hidden);
+                await db.SaveChangesAsync(Cancellation);
+            }
+            else
+            {
+                Assert.DoesNotContain(meeting.UserThoughts, server.Input);
+                Assert.Equal(newer.Id, detail.GetProperty("id").GetGuid());
+                Assert.Equal(newer.Content, detail.GetProperty("content").GetString());
+            }
+        }
+        finally { server.Continue.TrySetResult(); }
+        using var response = await pending;
+        Assert.Equal(collisionDuringGeneration ? HttpStatusCode.Conflict : HttpStatusCode.Created, response.StatusCode);
+        var page = await client.GetFromJsonAsync<History.Result>(GeneralPath(chat), Cancellation);
+        Assert.Equal(collisionDuringGeneration ? 1 : 2, page!.Messages.Count);
+        Assert.Equal(request.messageId, page.Messages[0].Id);
+        Assert.Equal(collisionDuringGeneration, page.Messages[0].CanRetry);
+        Assert.Equal(1, server.Calls);
+    }
+
+    [Fact]
+    public async Task General_detail_skips_ambiguous_ids_and_oversized_content()
+    {
+        var seed = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var large = new JournalEntry { UserProfileId = seed.Owner, Title = "Oversized",
+            Content = new string('x', 12001) + "Private tail" };
+        db.JournalEntries.AddRange(large, new JournalEntry { Id = seed.Interaction, UserProfileId = seed.Owner,
+            Title = "Same ID", Content = new string('x', 501) + "Private tail" });
+        await db.SaveChangesAsync(Cancellation);
+        using var server = new TextServer();
+        using var host = new LocalHost(fixture, server);
+        using var client = host.Client();
+        await SelectAsync(client, "local-a");
+        var chat = await CreateGeneralAsync(client);
+        await GeneralTurnAsync(client, chat, $"{seed.Interaction} {large.Id}");
+        using var input = JsonDocument.Parse(server.Input!);
+        Assert.Equal(3, input.RootElement.GetProperty("journalPreviews").GetArrayLength());
+        Assert.False(input.RootElement.TryGetProperty("journalDetails", out _));
+        Assert.DoesNotContain("Private tail", server.Input);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task General_detail_rechecks_change_beyond_preview_only_when_sent(bool expand)
+    {
+        var seed = await SeedAsync();
+        await using var scope = fixture.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var prefix = new string('x', 500);
+        var entry = new JournalEntry { UserProfileId = seed.Owner, Title = "Orchid", Content = prefix + "Before" };
+        db.JournalEntries.Add(entry);
+        await db.SaveChangesAsync(Cancellation);
+        using var server = new TextServer { Pause = true };
+        using var host = new LocalHost(fixture, server);
+        using var client = host.Client();
+        await SelectAsync(client, "local-a");
+        var chat = await CreateGeneralAsync(client);
+        var messageId = Guid.NewGuid();
+        var question = expand ? entry.Id.ToString() : entry.Title;
+        var pending = client.PostAsJsonAsync(GeneralPath(chat), new { messageId, question }, Cancellation);
+        await server.Started.Task.WaitAsync(TimeSpan.FromSeconds(20), Cancellation);
+        try
+        {
+            Assert.Contains(prefix, server.Input);
+            Assert.Equal(expand, server.Input!.Contains("Before", StringComparison.Ordinal));
+            entry.Content = prefix + "After";
+            await db.SaveChangesAsync(Cancellation);
+        }
+        finally { server.Continue.TrySetResult(); }
+        using var response = await pending;
+        Assert.Equal(expand ? HttpStatusCode.Conflict : HttpStatusCode.Created, response.StatusCode);
+        var page = await client.GetFromJsonAsync<History.Result>(GeneralPath(chat), Cancellation);
+        Assert.Equal(expand ? 1 : 2, page!.Messages.Count);
+        Assert.Equal(messageId, page.Messages[0].Id);
+        Assert.Equal(expand, page.Messages[0].CanRetry);
+        Assert.Equal(1, server.Calls);
+    }
+
+    [Fact]
     public async Task General_preview_uses_owned_matches_and_excludes_foreign_joins_and_unrelated_data()
     {
         var foreign = await SeedAsync();
@@ -78,10 +266,11 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         using var client = host.Client();
         await SelectAsync(client, "local-a");
         var chat = await CreateGeneralAsync(client);
-        await GeneralTurnAsync(client, chat, $"марина, Orchid? {foreign.Person} {foreign.Interaction} {hidden.Id}");
+        await GeneralTurnAsync(client, chat, $"марина, Orchid? {foreign.Person} {foreign.Interaction} {hidden.Id} {bad.Id} {mismatched.Id} {Guid.NewGuid()}");
         using var input = JsonDocument.Parse(server.Input!);
         var previews = input.RootElement.GetProperty("journalPreviews").EnumerateArray().ToArray();
         Assert.Equal(3, previews.Length);
+        Assert.False(input.RootElement.TryGetProperty("journalDetails", out _));
         JsonElement Match(Guid id) => Assert.Single(previews, row => row.GetProperty("id").GetGuid() == id);
         Assert.Equal("Reported note", Match(person.Id).GetProperty("excerpt").GetString());
         Assert.Equal("Saved excerpt", Match(entry.Id).GetProperty("excerpt").GetString());
@@ -150,6 +339,8 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         var included = first.RootElement.GetProperty("journalPreviews").EnumerateArray().ToArray();
         Assert.Equal(new[] { entries[0].Id, entries[4].Id, entries[3].Id }, included.Select(row => row.GetProperty("id").GetGuid()));
         Assert.All(included, row => Assert.Equal(new string('Ж', 500), row.GetProperty("excerpt").GetString()));
+        Assert.Equal(entries[0].Id, Assert.Single(first.RootElement.GetProperty("journalDetails").EnumerateArray())
+            .GetProperty("id").GetGuid());
         var earlier = new string('Б', 1700);
         await GeneralTurnAsync(client, chat, earlier);
         using var unrelated = JsonDocument.Parse(server.Input!);
@@ -157,6 +348,7 @@ public abstract partial class LocalAiIntegrationTestsContract<TFixture>
         await GeneralTurnAsync(client, chat, question);
         Assert.InRange(server.Input!.Length, 1, 16000);
         using var latest = JsonDocument.Parse(server.Input);
+        Assert.False(latest.RootElement.TryGetProperty("journalDetails", out _));
         Assert.Contains(latest.RootElement.GetProperty("conversation").EnumerateArray(),
             row => row.GetProperty("content").GetString() == earlier);
         Assert.Equal(entries[0].Id, Assert.Single(latest.RootElement.GetProperty("journalPreviews").EnumerateArray())
