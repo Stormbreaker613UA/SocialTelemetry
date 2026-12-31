@@ -4,12 +4,17 @@ using SocialTelemetry.Application.Contracts.AI.Models;
 
 namespace SocialTelemetry.Application.Features.Analysis.FollowUp;
 
-public readonly record struct ChatTarget(Guid Id, bool IsPerson)
+public enum ChatKind { Situation, Person, General }
+
+public readonly record struct ChatTarget(Guid Id, ChatKind Kind)
 {
-    public Guid? InteractionId => IsPerson ? null : Id;
+    public bool IsPerson => Kind == ChatKind.Person;
+    public Guid? InteractionId => Kind == ChatKind.Situation ? Id : null;
     public Guid? PersonId => IsPerson ? Id : null;
-    public static ChatTarget Situation(Guid id) => new(id, false);
-    public static ChatTarget Person(Guid id) => new(id, true);
+    public Guid? GeneralChatId => Kind == ChatKind.General ? Id : null;
+    public static ChatTarget Situation(Guid id) => new(id, ChatKind.Situation);
+    public static ChatTarget Person(Guid id) => new(id, ChatKind.Person);
+    public static ChatTarget General(Guid id) => new(id, ChatKind.General);
 }
 
 public sealed record Message(Guid Id, Guid? InteractionId, Guid? AnalysisId, string Role, string Content, DateTimeOffset CreatedAt,
@@ -17,9 +22,14 @@ public sealed record Message(Guid Id, Guid? InteractionId, Guid? AnalysisId, str
     int? InputTokens = null, int? OutputTokens = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PersonId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? ReferencedInteractionIds = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? AttachmentIds = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? AttachmentIds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? GeneralChatId = null)
 {
-    public ChatTarget Target() => PersonId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(InteractionId!.Value);
+    public ChatTarget Target()
+    {
+        if (GeneralChatId is Guid chat) return ChatTarget.General(chat);
+        return PersonId is Guid person ? ChatTarget.Person(person) : ChatTarget.Situation(InteractionId!.Value);
+    }
 }
 
 public sealed record Turn(Message Question, Message Reply);

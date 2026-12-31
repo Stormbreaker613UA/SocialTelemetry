@@ -82,7 +82,7 @@ public sealed class LocalProfileMiddleware(RequestDelegate next)
         // HTTP decodes only the route. Application authorizes the immutable owner/root pair;
         // each slice retains its existing child/parent/source checks.
         var segments = context.Request.Path.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries) ?? [];
-        if (context.Request.Path.StartsWithSegments("/advisor/chats") && segments.Length == 3 &&
+        if (context.Request.Path.StartsWithSegments("/advisor/chats") && segments.Length >= 3 &&
             Guid.TryParse(segments[2], out var chatId))
         {
             await authorizeRoot.ExecuteAsync(OwnershipRoot.GeneralChat, chatId, cancellationToken);

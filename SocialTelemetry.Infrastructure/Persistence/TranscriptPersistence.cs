@@ -12,7 +12,7 @@ public sealed class TranscriptPersistence(AppDbContext database) : ITranscriptPe
         target.IsPerson
             ? database.InteractionAttachments.Where(file => file.Chat!.PersonId == target.Id &&
                 file.Chat.Person!.UserProfileId == ownerId)
-            : database.InteractionAttachments.Where(file => file.InteractionId == target.Id &&
+            : database.InteractionAttachments.Where(file => target.InteractionId != null && file.InteractionId == target.InteractionId &&
                 file.Interaction!.UserProfileId == ownerId);
 
     public async Task<TranscriptSource> LoadSourceAsync(Guid ownerId, ChatTarget target, Guid attachmentId,
